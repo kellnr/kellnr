@@ -2,6 +2,16 @@ export type Version = {
   version: string
 }
 
+export type BannerSeverity = 'info' | 'warning' | 'error' | 'success';
+
+export type Banner = {
+  enabled: boolean
+  title: string | null
+  message: string
+  severity: BannerSeverity | null
+  dismissible: boolean
+}
+
 export type DocsEnabled = {
   enabled: boolean
 }
@@ -20,6 +30,7 @@ export type SourceMap = Record<string, ConfigSource>;
 
 // Type for default values (same structure as settings sections, no sources)
 export type SettingsDefaults = {
+  banner: Banner
   docs: Docs
   gcs: Gcs
   local: Local
@@ -51,6 +62,7 @@ export type LeafMeta = {
 }
 
 export type Settings = {
+  banner: Banner
   docs: Docs
   gcs: Gcs
   local: Local
@@ -189,6 +201,13 @@ export type Gcs = {
 }
 
 export const emptySettings: Settings = {
+  banner: {
+    enabled: false,
+    title: null,
+    message: "",
+    severity: null,
+    dismissible: true
+  },
   docs: {
     enabled: true,
     max_size: 0

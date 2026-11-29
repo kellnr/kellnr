@@ -20,8 +20,8 @@ use kellnr_http::error::ApiError;
 use kellnr_http::identity::{AdminUser, AnyUser, Identity, SessionUser};
 use kellnr_http::state::{AppState, DbState, ProxyClientState, SettingsProvState, SettingsState};
 use kellnr_settings::{
-    ConfigSource, Provenance, Settings, SettingsProv, SourceMap, cli_flag_map, compile_time_config,
-    erased_serde, leaf_label, sources_from_prov,
+    BannerSeverity, ConfigSource, Provenance, Settings, SettingsProv, SourceMap, cli_flag_map,
+    compile_time_config, erased_serde, leaf_label, sources_from_prov,
 };
 use kellnr_storage::docs_storage::DocsName;
 use serde::{Deserialize, Serialize};
@@ -297,6 +297,36 @@ pub async fn sponsor_links_enabled(
 ) -> Json<SponsorLinksEnabledResponse> {
     Json(SponsorLinksEnabledResponse {
         enabled: settings.registry.sponsor_links_enabled,
+    })
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, ToSchema)]
+pub struct BannerResponse {
+    pub enabled: bool,
+    pub title: Option<String>,
+    pub message: String,
+    pub severity: Option<BannerSeverity>,
+    pub dismissible: bool,
+}
+
+/// Get the configured banner (public, shown to every visitor)
+#[utoipa::path(
+    get,
+    path = "/banner",
+    tag = "ui",
+    responses(
+        (status = 200, description = "The configured banner", body = BannerResponse)
+    )
+)]
+#[allow(clippy::unused_async)] // part of the router
+pub async fn banner(State(settings): SettingsState) -> Json<BannerResponse> {
+    let banner = &settings.banner;
+    Json(BannerResponse {
+        enabled: banner.enabled,
+        title: banner.title.clone(),
+        message: banner.message.clone(),
+        severity: banner.severity,
+        dismissible: banner.dismissible,
     })
 }
 
@@ -1139,6 +1169,7 @@ mod tests {
             .route("/docs_enabled", get(docs_enabled))
             .route("/proxy_enabled", get(proxy_enabled))
             .route("/sponsor_links_enabled", get(sponsor_links_enabled))
+            .route("/banner", get(banner))
             .route("/migrate-storage", post(migrate_docs_storage))
             .with_state(state)
     }
@@ -1650,6 +1681,35 @@ mod tests {
             json(get_with(state, "/sponsor_links_enabled", "").await).await;
 
         assert!(!response.enabled);
+    }
+
+    #[tokio::test]
+    async fn banner_returns_configured_banner() {
+        let mut settings = kellnr_settings::test_settings();
+        settings.banner = kellnr_settings::Banner {
+            enabled: true,
+            title: Some("Maintenance".to_string()),
+            message: "Down at 02:00".to_string(),
+            severity: Some(BannerSeverity::Warning),
+            dismissible: false,
+        };
+        let state = with_settings(test_state(), settings);
+
+        let response: BannerResponse = json(get_with(state, "/banner", "").await).await;
+
+        assert!(response.enabled);
+        assert_eq!(response.title.as_deref(), Some("Maintenance"));
+        assert_eq!(response.message, "Down at 02:00");
+        assert_eq!(response.severity, Some(BannerSeverity::Warning));
+        assert!(!response.dismissible);
+    }
+
+    #[tokio::test]
+    async fn banner_defaults_to_disabled() {
+        let response: BannerResponse = json(get_with(test_state(), "/banner", "").await).await;
+
+        assert!(!response.enabled);
+        assert_eq!(response.severity, None);
     }
 
     /// State with docs enabled. Queueing a build writes the crate to the doc

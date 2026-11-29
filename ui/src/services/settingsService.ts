@@ -3,7 +3,7 @@
  */
 import { apiGet, isSuccess } from './api'
 import type { ApiResult } from '../types/api'
-import type { DocsEnabled, RegistryConfig, Settings, SponsorLinksEnabled, Version } from '../types/settings'
+import type { DocsEnabled, RegistryConfig, Settings, SponsorLinksEnabled, Version, Banner } from '../types/settings'
 import type { OAuth2Config } from '../types/oauth2'
 import {
   SETTINGS,
@@ -11,6 +11,7 @@ import {
   PROXY_ENABLED,
   SPONSOR_LINKS_ENABLED,
   VERSION,
+  BANNER,
   OAUTH2_CONFIG,
   REGISTRY_CONFIG,
 } from '../remote-routes'
@@ -72,6 +73,25 @@ export async function getVersion(): Promise<ApiResult<Version>> {
   return apiGet<Version>(VERSION, undefined, {
     redirectOnAuthError: false,
   })
+}
+
+/**
+ * Get the configured admin banner. The setting only changes with a restart,
+ * so the first successful answer is cached.
+ */
+let bannerCache: Banner | null = null
+
+export async function getBanner(): Promise<ApiResult<Banner>> {
+  if (bannerCache) {
+    return { data: bannerCache, error: null }
+  }
+  const result = await apiGet<Banner>(BANNER, undefined, {
+    redirectOnAuthError: false,
+  })
+  if (isSuccess(result)) {
+    bannerCache = result.data
+  }
+  return result
 }
 
 /**

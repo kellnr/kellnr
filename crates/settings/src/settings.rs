@@ -9,6 +9,7 @@ use provcfg::{ClapArgs, Configurable, Provenance};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::banner::{Banner, BannerArgs, BannerPartial, BannerProv};
 use crate::config_source::SourceMap;
 use crate::docs::{Docs, DocsArgs, DocsPartial, DocsProv};
 use crate::filter::{
@@ -37,6 +38,8 @@ use crate::webhooks::{Webhooks, WebhooksArgs, WebhooksPartial, WebhooksProv};
 )]
 #[serde(default)]
 pub struct Settings {
+    #[configurable(nested)]
+    pub banner: Banner,
     #[configurable(nested)]
     pub setup: Setup,
     #[configurable(nested)]

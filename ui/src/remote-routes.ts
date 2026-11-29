@@ -44,6 +44,7 @@ export const CRATE_YANK = (name: string, version: string) =>
 export const CRATE_UNYANK = (name: string, version: string) =>
   `./api/v1/ui/crates/${encodeURIComponent(name)}/${encodeURIComponent(version)}/unyank`;
 export const VERSION = "./api/v1/ui/version";
+export const BANNER = "./api/v1/ui/banner";
 export const SETTINGS = "./api/v1/ui/settings";
 export const DOCS_ENABLED = "./api/v1/ui/docs_enabled";
 export const PROXY_ENABLED = "./api/v1/ui/proxy_enabled";

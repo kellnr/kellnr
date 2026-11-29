@@ -5,6 +5,7 @@
 
     <!-- Main content, all pages share the same width -->
     <v-main>
+      <Banner />
       <v-container class="page-container">
         <router-view></router-view>
       </v-container>
@@ -22,6 +23,7 @@
 <script setup lang="ts">
 import { useStore } from './store/store';
 import { onMounted } from 'vue';
+import Banner from './components/Banner.vue';
 import Header from './components/Header.vue';
 import Footer from './components/Footer.vue';
 import { useTheme } from 'vuetify';
