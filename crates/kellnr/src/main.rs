@@ -166,6 +166,11 @@ async fn run_server(resolved: ResolvedSettings) {
         std::process::exit(1);
     }
 
+    if let Err(e) = settings.banner.validate() {
+        eprintln!("Error: invalid banner configuration: {e}");
+        std::process::exit(1);
+    }
+
     let download_filters = Arc::new(init_download_filters(&settings));
     let index_filters = Arc::new(init_index_filters(&settings));
 

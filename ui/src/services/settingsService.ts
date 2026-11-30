@@ -76,22 +76,12 @@ export async function getVersion(): Promise<ApiResult<Version>> {
 }
 
 /**
- * Get the configured admin banner. The setting only changes with a restart,
- * so the first successful answer is cached.
+ * Get the admin banner, `null` if it is disabled
  */
-let bannerCache: Banner | null = null
-
-export async function getBanner(): Promise<ApiResult<Banner>> {
-  if (bannerCache) {
-    return { data: bannerCache, error: null }
-  }
-  const result = await apiGet<Banner>(BANNER, undefined, {
+export async function getBanner(): Promise<ApiResult<Banner | null>> {
+  return apiGet<Banner | null>(BANNER, undefined, {
     redirectOnAuthError: false,
   })
-  if (isSuccess(result)) {
-    bannerCache = result.data
-  }
-  return result
 }
 
 /**

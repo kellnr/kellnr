@@ -4,13 +4,17 @@ export type Version = {
 
 export type BannerSeverity = 'info' | 'warning' | 'error' | 'success';
 
-export type Banner = {
+/** The `[banner]` settings section */
+export type BannerConfig = {
   enabled: boolean
   title: string | null
   message: string
   severity: BannerSeverity | null
   dismissible: boolean
 }
+
+/** The enabled banner as served by the API */
+export type Banner = Omit<BannerConfig, 'enabled'>
 
 export type DocsEnabled = {
   enabled: boolean
@@ -30,7 +34,7 @@ export type SourceMap = Record<string, ConfigSource>;
 
 // Type for default values (same structure as settings sections, no sources)
 export type SettingsDefaults = {
-  banner: Banner
+  banner: BannerConfig
   docs: Docs
   gcs: Gcs
   local: Local
@@ -62,7 +66,7 @@ export type LeafMeta = {
 }
 
 export type Settings = {
-  banner: Banner
+  banner: BannerConfig
   docs: Docs
   gcs: Gcs
   local: Local

@@ -308,6 +308,17 @@ test.describe("CLI Tests", () => {
       expect(result.stdout).toContain("Failed to initialize OAuth2/OIDC handler");
       expect(result.stdout).toContain("Invalid issuer URL");
     });
+
+    test("kellnr start with an enabled banner without message fails", async () => {
+      const result = await exec(kellnrBinary, ["start", "-d", tempDir], {
+        env: { ...cleanEnv(), KELLNR_BANNER__ENABLED: "true" },
+      });
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(
+        "banner.message is empty, but banner.enabled is true"
+      );
+    });
   });
 
   test.describe("Config File Loading", () => {

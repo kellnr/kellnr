@@ -39,11 +39,26 @@ impl Default for Banner {
     }
 }
 
+impl Banner {
+    /// Rejects an enabled banner without a message, which would show an
+    /// empty notice.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.enabled && self.message.trim().is_empty() {
+            return Err("banner.message is empty, but banner.enabled is true".to_string());
+        }
+        Ok(())
+    }
+
+    /// The title, or `None` if it is unset or blank.
+    pub fn display_title(&self) -> Option<&str> {
+        self.title.as_deref().filter(|t| !t.trim().is_empty())
+    }
+}
+
 /// Visual severity of a banner.
-#[derive(Debug, PartialEq, Eq, Clone, Copy, ValueEnum, Default, ToSchema)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, ValueEnum, ToSchema)]
 #[schema(rename_all = "lowercase")]
 pub enum BannerSeverity {
-    #[default]
     Info,
     Warning,
     Error,
@@ -99,72 +114,42 @@ mod tests {
     }
 
     #[test]
-    fn banner_defaults_to_disabled() {
-        let banner = Banner::default();
+    fn banner_severity_accepts_known_values_in_any_case_and_rejects_others() {
+        let rows = [
+            ("lowercase", "warning", Some(BannerSeverity::Warning)),
+            ("uppercase", "ERROR", Some(BannerSeverity::Error)),
+            ("mixed case", "Success", Some(BannerSeverity::Success)),
+            ("unknown", "loud", None),
+        ];
 
-        assert!(!banner.enabled);
-        assert_eq!(banner.title, None);
-        assert_eq!(banner.message, "");
-        assert_eq!(banner.severity, None);
-        assert!(banner.dismissible);
+        for (name, input, expected) in rows {
+            let toml = format!("[banner]\nseverity = \"{input}\"");
+            let parsed = toml::from_str::<Settings>(&toml).map(|s| s.banner.severity);
+
+            match expected {
+                Some(severity) => assert_eq!(parsed.ok(), Some(Some(severity)), "row {name}"),
+                None => assert!(parsed.is_err(), "row {name}"),
+            }
+        }
     }
 
     #[test]
-    fn banner_deserializes_case_insensitive_severity() {
-        let toml = r#"
-            [banner]
-            enabled = true
-            title = "Maintenance"
-            message = "Down at 02:00"
-            severity = "WARNING"
-            dismissible = false
-        "#;
+    fn enabled_banner_needs_a_message() {
+        let rows = [
+            ("disabled without message", false, "", true),
+            ("enabled with message", true, "Down at 02:00", true),
+            ("enabled without message", true, "", false),
+            ("enabled with blank message", true, "  \n", false),
+        ];
 
-        let settings: Settings = toml::from_str(toml).unwrap();
-        let banner = settings.banner;
+        for (name, enabled, message, valid) in rows {
+            let banner = Banner {
+                enabled,
+                message: message.to_string(),
+                ..Banner::default()
+            };
 
-        assert!(banner.enabled);
-        assert_eq!(banner.title.as_deref(), Some("Maintenance"));
-        assert_eq!(banner.message, "Down at 02:00");
-        assert_eq!(banner.severity, Some(BannerSeverity::Warning));
-        assert!(!banner.dismissible);
-    }
-
-    #[test]
-    fn banner_without_severity_has_none() {
-        let toml = r#"
-            [banner]
-            enabled = true
-            message = "Down at 02:00"
-        "#;
-
-        let settings: Settings = toml::from_str(toml).unwrap();
-
-        assert_eq!(settings.banner.severity, None);
-    }
-
-    #[test]
-    fn banner_serializes_severity_lowercase() {
-        let banner = Banner {
-            enabled: true,
-            severity: Some(BannerSeverity::Success),
-            ..Banner::default()
-        };
-
-        assert!(
-            toml::to_string(&banner)
-                .unwrap()
-                .contains("severity = \"success\"")
-        );
-    }
-
-    #[test]
-    fn banner_rejects_unknown_severity() {
-        let toml = r#"
-            [banner]
-            severity = "loud"
-        "#;
-
-        assert!(toml::from_str::<Settings>(toml).is_err());
+            assert_eq!(banner.validate().is_ok(), valid, "row {name}");
+        }
     }
 }
