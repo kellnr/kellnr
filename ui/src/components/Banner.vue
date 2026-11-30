@@ -1,9 +1,10 @@
 <template>
   <v-alert
-    v-if="show"
-    :type="severity"
-    :title="title"
-    :closable="dismissible"
+    v-if="banner && !dismissed"
+    :type="banner.severity ?? undefined"
+    :title="banner.title ?? undefined"
+    :closable="banner.dismissible"
+    role="status"
     variant="tonal"
     class="admin-banner"
     data-testid="admin-banner"
@@ -15,20 +16,18 @@
 
 <script setup lang="ts">
 import DOMPurify from 'dompurify';
-import { computed, onMounted, ref } from 'vue';
-import { bannerStorageKey, renderBannerMarkdown } from '../common/banner';
+import { computed, ref, watch } from 'vue';
+import { isBannerDismissed, rememberBannerDismissed, renderBannerMarkdown } from '../common/banner';
 import { README_SANITIZE_CONFIG } from '../common/sanitize';
 import { settingsService } from '../services';
 import { isSuccess } from '../services/api';
+import { useStore } from '../store/store';
 import type { Banner } from '../types/settings';
 
+const store = useStore();
 const banner = ref<Banner | null>(null);
 const dismissed = ref(false);
 
-const show = computed(() => banner.value?.enabled === true && !dismissed.value);
-const title = computed(() => banner.value?.title ?? undefined);
-const severity = computed(() => banner.value?.severity ?? undefined);
-const dismissible = computed(() => banner.value?.dismissible === true);
 const sanitizedMessage = computed(() =>
   DOMPurify.sanitize(renderBannerMarkdown(banner.value?.message ?? ''), README_SANITIZE_CONFIG),
 );
@@ -36,28 +35,27 @@ const sanitizedMessage = computed(() =>
 function dismiss() {
   if (!banner.value) return;
   dismissed.value = true;
-  if (banner.value.dismissible) {
-    localStorage.setItem(
-      bannerStorageKey(banner.value.title, banner.value.message, banner.value.severity),
-      '1',
-    );
-  }
+  rememberBannerDismissed(banner.value);
 }
 
-onMounted(async () => {
-  const result = await settingsService.getBanner();
-  if (isSuccess(result)) {
-    banner.value = result.data;
-    if (
-      result.data.dismissible &&
-      localStorage.getItem(
-        bannerStorageKey(result.data.title, result.data.message, result.data.severity),
-      )
-    ) {
-      dismissed.value = true;
-    }
-  }
-});
+// With auth_required the banner is only served to logged in users, so it is
+// loaded again whenever the user logs in or out. A response that arrives
+// after a newer request started is dropped.
+watch(
+  () => store.loggedInUser,
+  async (_user, _previous, onCleanup) => {
+    let stale = false;
+    onCleanup(() => {
+      stale = true;
+    });
+    const result = await settingsService.getBanner();
+    if (stale) return;
+    banner.value = isSuccess(result) ? result.data : null;
+    dismissed.value =
+      banner.value !== null && banner.value.dismissible && isBannerDismissed(banner.value);
+  },
+  { immediate: true },
+);
 </script>
 
 <style scoped>

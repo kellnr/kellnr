@@ -300,34 +300,36 @@ pub async fn sponsor_links_enabled(
     })
 }
 
+/// The banner as shown in the web UI.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, ToSchema)]
 pub struct BannerResponse {
-    pub enabled: bool,
     pub title: Option<String>,
     pub message: String,
     pub severity: Option<BannerSeverity>,
     pub dismissible: bool,
 }
 
-/// Get the configured banner (public, shown to every visitor)
+/// Get the banner, `null` if it is disabled
 #[utoipa::path(
     get,
     path = "/banner",
     tag = "ui",
     responses(
-        (status = 200, description = "The configured banner", body = BannerResponse)
+        (status = 200, description = "The enabled banner, or null", body = Option<BannerResponse>)
     )
 )]
 #[allow(clippy::unused_async)] // part of the router
-pub async fn banner(State(settings): SettingsState) -> Json<BannerResponse> {
+pub async fn banner(State(settings): SettingsState) -> Json<Option<BannerResponse>> {
     let banner = &settings.banner;
-    Json(BannerResponse {
-        enabled: banner.enabled,
-        title: banner.title.clone(),
+    if !banner.enabled {
+        return Json(None);
+    }
+    Json(Some(BannerResponse {
+        title: banner.display_title().map(str::to_string),
         message: banner.message.clone(),
         severity: banner.severity,
         dismissible: banner.dismissible,
-    })
+    }))
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, ToSchema)]
@@ -1684,32 +1686,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn banner_returns_configured_banner() {
-        let mut settings = kellnr_settings::test_settings();
-        settings.banner = kellnr_settings::Banner {
-            enabled: true,
-            title: Some("Maintenance".to_string()),
-            message: "Down at 02:00".to_string(),
-            severity: Some(BannerSeverity::Warning),
-            dismissible: false,
-        };
-        let state = with_settings(test_state(), settings);
+    async fn banner_serves_the_enabled_banner() {
+        let rows = [
+            ("with title", Some("Maintenance"), Some("Maintenance")),
+            ("without title", None, None),
+            ("blank title", Some("  "), None),
+        ];
 
-        let response: BannerResponse = json(get_with(state, "/banner", "").await).await;
+        for (name, title, expected_title) in rows {
+            let mut settings = kellnr_settings::test_settings();
+            settings.banner = kellnr_settings::Banner {
+                enabled: true,
+                title: title.map(str::to_string),
+                message: "Down at 02:00".to_string(),
+                severity: Some(BannerSeverity::Warning),
+                dismissible: false,
+            };
+            let state = with_settings(test_state(), settings);
 
-        assert!(response.enabled);
-        assert_eq!(response.title.as_deref(), Some("Maintenance"));
-        assert_eq!(response.message, "Down at 02:00");
-        assert_eq!(response.severity, Some(BannerSeverity::Warning));
-        assert!(!response.dismissible);
+            let response: serde_json::Value = json(get_with(state, "/banner", "").await).await;
+
+            assert_eq!(
+                response,
+                serde_json::json!({
+                    "title": expected_title,
+                    "message": "Down at 02:00",
+                    "severity": "warning",
+                    "dismissible": false,
+                }),
+                "row {name}"
+            );
+        }
     }
 
     #[tokio::test]
-    async fn banner_defaults_to_disabled() {
-        let response: BannerResponse = json(get_with(test_state(), "/banner", "").await).await;
+    async fn banner_hides_a_disabled_banner() {
+        let mut settings = kellnr_settings::test_settings();
+        settings.banner = kellnr_settings::Banner {
+            enabled: false,
+            title: Some("Draft".to_string()),
+            message: "Not yet".to_string(),
+            ..kellnr_settings::Banner::default()
+        };
+        let state = with_settings(test_state(), settings);
 
-        assert!(!response.enabled);
-        assert_eq!(response.severity, None);
+        let response: Option<BannerResponse> = json(get_with(state, "/banner", "").await).await;
+
+        assert_eq!(response, None);
     }
 
     /// State with docs enabled. Queueing a build writes the crate to the doc

@@ -106,11 +106,9 @@
         "type": "object"
       },
       "BannerResponse": {
+        "description": "The banner as shown in the web UI.",
         "properties": {
           "dismissible": {
-            "type": "boolean"
-          },
-          "enabled": {
             "type": "boolean"
           },
           "message": {
@@ -134,7 +132,6 @@
           }
         },
         "required": [
-          "enabled",
           "message",
           "dismissible"
         ],
@@ -6164,14 +6161,21 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/BannerResponse"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/BannerResponse"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
             },
-            "description": "The configured banner"
+            "description": "The enabled banner, or null"
           }
         },
-        "summary": "Get the configured banner (public, shown to every visitor)",
+        "summary": "Get the banner, `null` if it is disabled",
         "tags": [
           "ui"
         ]
