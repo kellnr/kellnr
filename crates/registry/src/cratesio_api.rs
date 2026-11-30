@@ -228,10 +228,12 @@ pub async fn download(
 }
 
 /// Checksum, license and publish time of the version from the cached index.
-/// If the checksum or a needed license is missing, the crate is synced from
-/// crates.io first, or the running sync of it is awaited, so a cold download
-/// can be verified and cached right away. A missing publish time causes no
-/// sync, as a sync does not add it to a cached version.
+/// If the version is not cached, the crate is synced from crates.io first, or
+/// the running sync of it is awaited, so a cold download can be verified and
+/// cached right away. The sync fetches the licenses the filters need. A
+/// needed license that is still missing from a cached version is fetched
+/// alone, without the index. A missing publish time causes no sync, as a sync
+/// does not add it to a cached version.
 async fn synced_version_meta(
     db: &Arc<dyn DbProvider>,
     sync: &CratesioSync,
@@ -248,16 +250,16 @@ async fn synced_version_meta(
             })
     };
 
-    let meta = get_meta().await?;
-    if meta
-        .as_ref()
-        .is_some_and(|m| !need_license || m.license.is_some())
-    {
-        return Ok(meta);
+    let Some(mut meta) = get_meta().await? else {
+        trace!("Syncing {name} from crates.io, {version} is not cached");
+        sync.sync(name, SyncSource::Fetch).await;
+        return get_meta().await;
+    };
+    if need_license && meta.license.is_none() {
+        trace!("Fetching the license of {name}@{version} from crates.io");
+        meta.license = sync.fetch_license(name, version).await;
     }
-    trace!("Syncing {name} from crates.io, the metadata of {version} is incomplete");
-    sync.sync(name, SyncSource::Fetch).await;
-    get_meta().await
+    Ok(Some(meta))
 }
 
 /// Check a crate downloaded from crates.io against the checksum of the cached
@@ -338,6 +340,7 @@ mod tests {
     use axum::{Router, middleware};
     use http_body_util::BodyExt;
     use kellnr_common::index_metadata::IndexMetadata;
+    use kellnr_cratesio_sync::SyncConfig;
     use kellnr_db::test_utils::test_drop_table;
     use kellnr_filter::DownloadFilters;
     use kellnr_http::state::AppStateData;
@@ -426,11 +429,33 @@ mod tests {
         serde_json::json!({"crate": {"description": "upstream"}, "versions": versions}).to_string()
     }
 
+    /// The answer of the API for a single version.
+    fn api_version_body(version: &str) -> Option<String> {
+        VERSIONS
+            .iter()
+            .find(|(vers, _, _)| *vers == version)
+            .map(|(vers, license, _)| {
+                serde_json::json!({"version": {"num": vers, "license": license}}).to_string()
+            })
+    }
+
     /// A fake crates.io with a sparse index, an API and downloads. Only the
     /// crate "upstream" exists in the index. Downloads exist for every crate,
     /// except for version 99.x and the crate `does_not_exist`.
     async fn fake_cratesio(upstream: Arc<Upstream>) -> TestServer {
         let index_upstream = upstream.clone();
+        let version_upstream = upstream.clone();
+        let api = move || {
+            let upstream = upstream.clone();
+            async move {
+                upstream.api_calls.fetch_add(1, Ordering::SeqCst);
+                if upstream.api_down.load(Ordering::SeqCst) {
+                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                } else {
+                    api_body().into_response()
+                }
+            }
+        };
         let app = Router::new()
             .route(
                 "/index/{a}/{b}/{name}",
@@ -453,19 +478,23 @@ mod tests {
                     },
                 ),
             )
+            .route("/api/{name}", get(api.clone()))
+            // All versions, also if only some are requested
+            .route("/api/{name}/versions", get(api))
             .route(
-                "/api/{name}",
-                get(move || {
-                    let upstream = upstream.clone();
-                    async move {
-                        upstream.api_calls.fetch_add(1, Ordering::SeqCst);
-                        if upstream.api_down.load(Ordering::SeqCst) {
-                            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-                        } else {
-                            api_body().into_response()
+                "/api/{name}/{version}",
+                get(
+                    move |AxumPath((_, version)): AxumPath<(String, String)>| async move {
+                        version_upstream.api_calls.fetch_add(1, Ordering::SeqCst);
+                        match api_version_body(&version) {
+                            _ if version_upstream.api_down.load(Ordering::SeqCst) => {
+                                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                            }
+                            Some(body) => body.into_response(),
+                            None => StatusCode::NOT_FOUND.into_response(),
                         }
-                    }
-                }),
+                    },
+                ),
             )
             .route(
                 "/dl/{name}/{version}/download",
@@ -581,10 +610,13 @@ mod tests {
         let state = AppStateData {
             // Short waits between tries, so tests of a failing upstream stay fast.
             cratesio_sync: CratesioSync::with_retry_base_delay(
-                db.clone(),
-                proxy_client.clone(),
-                &settings.proxy,
-                storage.clone(),
+                SyncConfig {
+                    db: db.clone(),
+                    client: proxy_client.clone(),
+                    proxy: &settings.proxy,
+                    storage: storage.clone(),
+                    filters: download_filters.cratesio.clone(),
+                },
                 std::time::Duration::from_millis(10),
             ),
             download_filters,
@@ -880,12 +912,13 @@ mod tests {
         // The checksum was stored nonetheless
         assert!(allow.is_cached("upstream", "1.0.0").await);
 
-        // The license is still unknown, so the next download syncs again and
-        // gets it once the API is back
+        // The license is still unknown, so the next download fetches it once
+        // the API is back, without syncing the index again
         deny.upstream.api_down.store(false, Ordering::SeqCst);
         assert_eq!(StatusCode::OK, deny.download("upstream", "1.0.0").await.0);
         // Three tries while the API was down, one after it is back
         assert_eq!(4, deny.api_calls());
+        assert_eq!(1, deny.upstream.index_calls.load(Ordering::SeqCst));
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -416,6 +416,20 @@ pub trait DbProvider: Send + Sync {
         crate_name: &CanonicalName,
         version: &Version,
     ) -> DbResult<Option<CratesioVersionMeta>>;
+    /// Versions of a crates.io crate whose license is stored.
+    async fn get_cratesio_licensed_versions(
+        &self,
+        crate_name: &CanonicalName,
+    ) -> DbResult<HashSet<String>>;
+    /// Stores the license of a cached crates.io crate version that has none,
+    /// as a published license cannot change upstream. Does nothing if the
+    /// version is not cached or already has a license.
+    async fn set_cratesio_license(
+        &self,
+        crate_name: &CanonicalName,
+        version: &Version,
+        license: &str,
+    ) -> DbResult<()>;
     /// License of a Kellnr crate version, `None` if it declares none or the
     /// version does not exist.
     async fn get_crate_license(

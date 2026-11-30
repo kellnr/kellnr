@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
@@ -4800,6 +4800,66 @@ async fn upstream_meta(
         )
         .await
         .unwrap()
+}
+
+#[db_test]
+async fn cratesio_license_is_stored_only_for_versions_without_one(test_db: &kellnr_db::Database) {
+    add_upstream(
+        test_db,
+        "etag",
+        &["1.0.0", "1.1.0", "1.2.0"],
+        &[("1.0.0", "MIT")],
+    )
+    .await;
+    let upstream = CanonicalName::try_from("upstream").unwrap();
+    let set = |version: &str, license: &'static str| {
+        let version = Version::try_from(version).unwrap();
+        let upstream = upstream.clone();
+        async move {
+            test_db
+                .set_cratesio_license(&upstream, &version, license)
+                .await
+                .unwrap();
+        }
+    };
+
+    set("1.1.0", "Apache-2.0").await;
+    // A stored license is kept
+    set("1.0.0", "GPL-3.0-only").await;
+    // Versions and crates that are not cached are left alone
+    set("9.9.9", "MIT").await;
+    test_db
+        .set_cratesio_license(
+            &CanonicalName::try_from("not-cached").unwrap(),
+            &Version::try_from("1.0.0").unwrap(),
+            "MIT",
+        )
+        .await
+        .unwrap();
+
+    let licensed = test_db
+        .get_cratesio_licensed_versions(&upstream)
+        .await
+        .unwrap();
+    assert_eq!(
+        HashSet::from(["1.0.0".to_string(), "1.1.0".to_string()]),
+        licensed
+    );
+    assert_eq!(
+        Some("MIT".to_string()),
+        upstream_meta(test_db, "1.0.0").await.unwrap().license
+    );
+    assert_eq!(
+        Some("Apache-2.0".to_string()),
+        upstream_meta(test_db, "1.1.0").await.unwrap().license
+    );
+    assert!(
+        test_db
+            .get_cratesio_licensed_versions(&CanonicalName::try_from("not-cached").unwrap())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[db_test]

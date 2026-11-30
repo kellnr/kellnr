@@ -7,9 +7,10 @@ use axum_extra::extract::cookie::Key;
 use cookie::{Cookie, CookieJar};
 use kellnr_common::account_name::UserName;
 use kellnr_common::background_tasks::BackgroundTasks;
-use kellnr_cratesio_sync::CratesioSync;
+use kellnr_cratesio_sync::{CratesioSync, SyncConfig};
 use kellnr_db::download_counter::DownloadCounter;
 use kellnr_db::{Database, DbProvider, UserFlags};
+use kellnr_filter::FilterChain;
 use kellnr_settings::Proxy;
 use kellnr_storage::cratesio_crate_storage::CratesIoCrateStorage;
 use kellnr_storage::docs_storage::DocsStorage;
@@ -78,12 +79,13 @@ fn state_with_db(db: Arc<dyn DbProvider>) -> AppStateData {
     ));
     let download_counter = Arc::new(DownloadCounter::new(db.clone(), 30));
     let proxy_client = kellnr_cratesio_sync::cratesio_downloader::CLIENT.clone();
-    let cratesio_sync = CratesioSync::new(
-        db.clone(),
-        proxy_client.clone(),
-        &settings.proxy,
-        cratesio_storage.clone(),
-    );
+    let cratesio_sync = CratesioSync::new(SyncConfig {
+        db: db.clone(),
+        client: proxy_client.clone(),
+        proxy: &settings.proxy,
+        storage: cratesio_storage.clone(),
+        filters: FilterChain::default(),
+    });
     AppStateData {
         db,
         signing_key: Key::from(TEST_KEY),

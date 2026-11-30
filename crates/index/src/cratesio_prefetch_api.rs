@@ -1081,6 +1081,7 @@ mod tests {
 
         use axum::extract::Path as AxumPath;
         use axum::response::IntoResponse;
+        use kellnr_cratesio_sync::SyncConfig;
         use kellnr_settings::CratesioFilter;
         use kellnr_storage::cached_crate_storage::DynStorage;
         use kellnr_storage::fs_storage::FSStorage;
@@ -1161,19 +1162,6 @@ mod tests {
                 .collect()
         }
 
-        /// The license stored for a version of "upstream".
-        async fn stored_license(worker: &Worker, version: &str) -> Option<String> {
-            worker
-                .db
-                .get_cratesio_version_meta(
-                    &upstream_name().to_canonical(),
-                    &Version::try_from(version).unwrap(),
-                )
-                .await
-                .unwrap()
-                .and_then(|meta| meta.license)
-        }
-
         struct Worker {
             args: CratesIoPrefetchArgs,
             sender: flume::Sender<CratesioPrefetchMsg>,
@@ -1198,7 +1186,13 @@ mod tests {
                 url: proxy.download_url().unwrap(),
                 storage: storage.clone(),
                 proxy_settings: Arc::new(proxy.clone()),
-                sync: CratesioSync::new(db, Client::new(), proxy, storage),
+                sync: CratesioSync::new(SyncConfig {
+                    db,
+                    client: Client::new(),
+                    proxy,
+                    storage,
+                    filters: filters.clone(),
+                }),
                 filters,
             };
             Worker {
@@ -1321,14 +1315,6 @@ mod tests {
             // The index came with the message, only the API is called
             assert_eq!(0, upstream.index_calls.load(Ordering::SeqCst));
             assert_eq!(1, upstream.api_calls.load(Ordering::SeqCst));
-            assert_eq!(
-                Some("MIT"),
-                stored_license(&worker, "1.0.0").await.as_deref()
-            );
-            assert_eq!(
-                Some("GPL-3.0-only"),
-                stored_license(&worker, "1.1.0").await.as_deref()
-            );
         }
 
         #[tokio::test]
@@ -1357,10 +1343,6 @@ mod tests {
             assert_eq!(2, first.unwrap().len());
             assert!(second.is_none());
             assert_eq!(1, upstream.index_calls.load(Ordering::SeqCst));
-            assert_eq!(
-                Some("MIT"),
-                stored_license(&worker, "1.0.0").await.as_deref()
-            );
         }
     }
 
