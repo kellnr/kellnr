@@ -106,7 +106,12 @@ impl DocBuilder {
 
     /// Build the docs of the crate at `crate_path` into `crate_path/target/doc`.
     pub async fn build(&self, crate_path: &Path) -> Result<(), DocsError> {
-        let mut child = self.command(crate_path).spawn().map_err(|e| {
+        self.run(self.command(crate_path, std::env::vars_os()))
+            .await
+    }
+
+    async fn run(&self, mut command: Command) -> Result<(), DocsError> {
+        let mut child = command.spawn().map_err(|e| {
             DocsError::CargoError(format!("failed to start docs build process: {e}"))
         })?;
         let output = tokio::spawn(read_tail(
@@ -154,7 +159,11 @@ impl DocBuilder {
         }
     }
 
-    fn command(&self, crate_path: &Path) -> Command {
+    fn command(
+        &self,
+        crate_path: &Path,
+        parent_env: impl Iterator<Item = (OsString, OsString)>,
+    ) -> Command {
         let mut args: Vec<OsString> = self.wrapper.iter().map(OsString::from).collect();
         args.push(self.program.clone().into_os_string());
         args.push(DOC_BUILD_SUBCOMMAND.into());
@@ -168,7 +177,7 @@ impl DocBuilder {
         command
             .args(&args[1..])
             .env_clear()
-            .envs(allowed_env(std::env::vars_os()))
+            .envs(allowed_env(parent_env))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -280,7 +289,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn build_runs_wrapper_with_kellnr_binary_and_cleared_env() {
+    async fn build_runs_wrapper_with_kellnr_binary_and_only_allowed_env() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out");
         let builder = DocBuilder::new(
@@ -288,21 +297,25 @@ mod tests {
             recording_wrapper(&out),
             Some("https://proxy/index/".to_string()),
         );
+        let mut parent_env = vars(&[
+            ("CARGO_HOME", "/cargo-home"),
+            ("KELLNR_SETUP__ADMIN_TOKEN", "admin-secret"),
+            ("XDG_CONFIG_DIRS", "/parent-xdg"),
+        ]);
+        // The recording wrapper finds `env` through PATH.
+        parent_env.push(("PATH".into(), std::env::var_os("PATH").unwrap()));
 
-        builder.build(Path::new("/tmp/my-crate")).await.unwrap();
+        let command = builder.command(Path::new("/tmp/my-crate"), parent_env.into_iter());
+
+        builder.run(command).await.unwrap();
 
         let recorded = std::fs::read_to_string(&out).unwrap();
         assert!(recorded.contains(
             "args: /opt/kellnr/kellnr doc-build /tmp/my-crate --cratesio-index https://proxy/index/"
         ));
-        for line in recorded.lines().filter(|l| !l.starts_with("args: ")) {
-            let key = line.split('=').next().unwrap();
-            // The shell itself sets a few variables like PWD or SHLVL.
-            assert!(
-                is_allowed_env_var(key) || ["PWD", "SHLVL", "_", "OLDPWD"].contains(&key),
-                "unexpected variable {key} passed to the docs build"
-            );
-        }
+        assert!(recorded.lines().any(|l| l == "CARGO_HOME=/cargo-home"));
+        assert!(!recorded.contains("admin-secret"));
+        assert!(!recorded.contains("/parent-xdg"));
     }
 
     #[cfg(unix)]
