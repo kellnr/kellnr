@@ -334,7 +334,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use axum::body::Body;
-    use axum::extract::{Path as AxumPath, Query};
+    use axum::extract::Path as AxumPath;
     use axum::http::{Request, header};
     use axum::routing::get;
     use axum::{Router, middleware};
@@ -421,64 +421,22 @@ mod tests {
         )
     }
 
-    fn api_version(num: &str) -> Option<serde_json::Value> {
-        VERSIONS
+    fn api_body() -> String {
+        let versions: Vec<_> = VERSIONS
             .iter()
-            .find(|(vers, _, _)| *vers == num)
             .map(|(vers, license, _)| serde_json::json!({"num": vers, "license": license}))
+            .collect();
+        serde_json::json!({"crate": {"description": "upstream"}, "versions": versions}).to_string()
     }
 
-    /// The API of the fake crates.io: the crate without its versions, the
-    /// versions requested with `nums[]` and a single version. Every request
-    /// fails while the API is down.
-    fn fake_api(upstream: Arc<Upstream>) -> Router {
-        let api = move |upstream: Arc<Upstream>, body: Option<serde_json::Value>| {
-            upstream.api_calls.fetch_add(1, Ordering::SeqCst);
-            match body {
-                _ if upstream.api_down.load(Ordering::SeqCst) => {
-                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
-                }
-                Some(body) => body.to_string().into_response(),
-                None => StatusCode::NOT_FOUND.into_response(),
-            }
-        };
-        let crate_upstream = upstream.clone();
-        let versions_upstream = upstream.clone();
-        Router::new()
-            .route(
-                "/api/{name}",
-                get(move || async move {
-                    api(
-                        crate_upstream,
-                        Some(serde_json::json!({"crate": {"description": "upstream"}})),
-                    )
-                }),
-            )
-            .route(
-                "/api/{name}/versions",
-                get(
-                    move |Query(query): Query<Vec<(String, String)>>| async move {
-                        let versions: Vec<_> = query
-                            .iter()
-                            .filter(|(key, _)| key == "nums[]")
-                            .filter_map(|(_, num)| api_version(num))
-                            .collect();
-                        api(
-                            versions_upstream,
-                            Some(serde_json::json!({"versions": versions})),
-                        )
-                    },
-                ),
-            )
-            .route(
-                "/api/{name}/{version}",
-                get(
-                    move |AxumPath((_, version)): AxumPath<(String, String)>| async move {
-                        let body = api_version(&version).map(|v| serde_json::json!({"version": v}));
-                        api(upstream, body)
-                    },
-                ),
-            )
+    /// The answer of the API for a single version.
+    fn api_version_body(version: &str) -> Option<String> {
+        VERSIONS
+            .iter()
+            .find(|(vers, _, _)| *vers == version)
+            .map(|(vers, license, _)| {
+                serde_json::json!({"version": {"num": vers, "license": license}}).to_string()
+            })
     }
 
     /// A fake crates.io with a sparse index, an API and downloads. Only the
@@ -486,6 +444,18 @@ mod tests {
     /// except for version 99.x and the crate `does_not_exist`.
     async fn fake_cratesio(upstream: Arc<Upstream>) -> TestServer {
         let index_upstream = upstream.clone();
+        let version_upstream = upstream.clone();
+        let api = move || {
+            let upstream = upstream.clone();
+            async move {
+                upstream.api_calls.fetch_add(1, Ordering::SeqCst);
+                if upstream.api_down.load(Ordering::SeqCst) {
+                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                } else {
+                    api_body().into_response()
+                }
+            }
+        };
         let app = Router::new()
             .route(
                 "/index/{a}/{b}/{name}",
@@ -508,7 +478,24 @@ mod tests {
                     },
                 ),
             )
-            .merge(fake_api(upstream))
+            .route("/api/{name}", get(api.clone()))
+            // All versions, also if only some are requested
+            .route("/api/{name}/versions", get(api))
+            .route(
+                "/api/{name}/{version}",
+                get(
+                    move |AxumPath((_, version)): AxumPath<(String, String)>| async move {
+                        version_upstream.api_calls.fetch_add(1, Ordering::SeqCst);
+                        match api_version_body(&version) {
+                            _ if version_upstream.api_down.load(Ordering::SeqCst) => {
+                                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                            }
+                            Some(body) => body.into_response(),
+                            None => StatusCode::NOT_FOUND.into_response(),
+                        }
+                    },
+                ),
+            )
             .route(
                 "/dl/{name}/{version}/download",
                 get(

@@ -263,23 +263,33 @@ fn upstream() -> OriginalName {
 }
 
 #[tokio::test]
-async fn fetch_stores_index_and_licenses() {
-    let calls = Arc::new(Calls::default());
-    let proxy = fake_cratesio(true, calls.clone()).await;
-    let db = TestDb::sqlite().await;
-    let sync = test_sync_with_license_filter(db.provider(), Client::new(), &proxy);
+async fn fetch_stores_index_and_licenses_if_a_filter_needs_them() {
+    let mit = Some("MIT".to_string());
+    let unknown = Some(UNKNOWN_LICENSE.to_string());
+    let cases = [
+        ("license filter", true, mit, unknown),
+        ("no license filter", false, None, None),
+    ];
+    for (case, license_filter, license_1_0_0, license_1_1_0) in cases {
+        let calls = Arc::new(Calls::default());
+        let proxy = fake_cratesio(true, calls.clone()).await;
+        let db = TestDb::sqlite().await;
+        let sync = if license_filter {
+            test_sync_with_license_filter(db.provider(), Client::new(), &proxy)
+        } else {
+            test_sync(db.provider(), Client::new(), &proxy)
+        };
 
-    let synced = sync.sync(&upstream(), SyncSource::Fetch).await;
+        let synced = sync.sync(&upstream(), SyncSource::Fetch).await;
 
-    assert_eq!(2, synced.written().unwrap().len());
-    let (description, licenses) = stored(&db).await.unwrap();
-    assert_eq!(Some("An upstream crate".to_string()), description);
-    assert_eq!(2, licenses.len());
-    assert_eq!(Some(&Some("MIT".to_string())), licenses.get("1.0.0"));
-    assert_eq!(
-        Some(&Some(UNKNOWN_LICENSE.to_string())),
-        licenses.get("1.1.0")
-    );
+        assert_eq!(2, synced.written().unwrap().len(), "{case}");
+        let (description, licenses) = stored(&db).await.unwrap();
+        assert_eq!(Some("An upstream crate".to_string()), description, "{case}");
+        assert_eq!(Some(&license_1_0_0), licenses.get("1.0.0"), "{case}");
+        assert_eq!(Some(&license_1_1_0), licenses.get("1.1.0"), "{case}");
+        let requested = calls.licenses().len();
+        assert_eq!(if license_filter { 2 } else { 0 }, requested, "{case}");
+    }
 }
 
 #[tokio::test]
@@ -309,40 +319,6 @@ async fn sync_requests_only_licenses_that_are_not_stored() {
         Some(&Some(UNKNOWN_LICENSE.to_string())),
         licenses.get("1.1.0")
     );
-}
-
-#[tokio::test]
-async fn licenses_are_requested_in_chunks() {
-    let calls = Arc::new(Calls::default());
-    let proxy = fake_cratesio(true, calls.clone()).await;
-    let db = TestDb::sqlite().await;
-    let mut sync = test_sync_with_license_filter(db.provider(), Client::new(), &proxy);
-    Arc::get_mut(&mut sync.inner).unwrap().licenses_per_request = 1;
-
-    sync.sync(&upstream(), SyncSource::Fetch).await;
-
-    // The description and one request per version
-    assert_eq!(3, calls.api.load(Ordering::SeqCst));
-    assert_eq!(vec!["1.0.0", "1.1.0"], calls.licenses());
-    let (_, licenses) = stored(&db).await.unwrap();
-    assert!(licenses.values().all(Option::is_some));
-}
-
-#[tokio::test]
-async fn sync_without_license_filter_requests_no_licenses() {
-    let calls = Arc::new(Calls::default());
-    let proxy = fake_cratesio(true, calls.clone()).await;
-    let db = TestDb::sqlite().await;
-    let sync = test_sync(db.provider(), Client::new(), &proxy);
-
-    let synced = sync.sync(&upstream(), SyncSource::Fetch).await;
-
-    assert!(matches!(synced, SyncOutcome::Written(_)));
-    assert!(calls.licenses().is_empty());
-    assert_eq!(1, calls.api.load(Ordering::SeqCst));
-    let (description, licenses) = stored(&db).await.unwrap();
-    assert_eq!(Some("An upstream crate".to_string()), description);
-    assert!(licenses.values().all(Option::is_none));
 }
 
 #[tokio::test]

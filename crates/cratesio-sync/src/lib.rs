@@ -120,7 +120,6 @@ struct Inner {
     running: Mutex<HashMap<CanonicalName, Job>>,
     retry_base_delay: Duration,
     filters: FilterChain,
-    licenses_per_request: usize,
 }
 
 impl CratesioSync {
@@ -142,7 +141,6 @@ impl CratesioSync {
                 running: Mutex::new(HashMap::new()),
                 retry_base_delay,
                 filters: config.filters,
-                licenses_per_request: LICENSES_PER_REQUEST,
             }),
         }
     }
@@ -503,7 +501,7 @@ impl Inner {
             .collect();
 
         let mut licenses = HashMap::with_capacity(missing.len());
-        for nums in missing.chunks(self.licenses_per_request) {
+        for nums in missing.chunks(LICENSES_PER_REQUEST) {
             match self.fetch_licenses(name, nums).await {
                 Ok(fetched) => licenses.extend(fetched),
                 Err(e) => {
@@ -515,7 +513,7 @@ impl Inner {
         licenses
     }
 
-    /// Licenses of the versions `nums`, at most `licenses_per_request`.
+    /// Licenses of the versions `nums`, at most [`LICENSES_PER_REQUEST`].
     async fn fetch_licenses(
         &self,
         name: &OriginalName,
@@ -529,7 +527,7 @@ impl Inner {
         let mut url = self.api_endpoint(&format!("{name}/versions"))?;
         url.query_pairs_mut()
             .extend_pairs(nums.iter().map(|num| ("nums[]", *num)))
-            .append_pair("per_page", &self.licenses_per_request.to_string());
+            .append_pair("per_page", &LICENSES_PER_REQUEST.to_string());
         let api_versions: ApiVersions = self
             .get_json(&format!("licenses of {name}"), || {
                 self.client.get(url.clone())
