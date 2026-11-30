@@ -42,6 +42,7 @@ const ENDPOINTS: &[(&str, &str)] = &[
     ("GET", "/api/v1/ui/settings"),
     ("GET", "/api/v1/ui/docs_enabled"),
     ("GET", "/api/v1/ui/sponsor_links_enabled"),
+    ("GET", "/api/v1/ui/banner"),
     ("GET", "/api/v1/ui/crates"),
     ("GET", "/api/v1/ui/search?name=restricted"),
     ("GET", "/api/v1/ui/crate_data?name=restricted"),
@@ -129,6 +130,7 @@ GET /api/v1/ui/version | 401 401 200 401 200 | 200 200 200 200 200
 GET /api/v1/ui/settings | 401 401 200* 401 200* | 401 401 200* 401 200*
 GET /api/v1/ui/docs_enabled | 401 401 200 401 200 | 200 200 200 200 200
 GET /api/v1/ui/sponsor_links_enabled | 401 401 200 401 200 | 200 200 200 200 200
+GET /api/v1/ui/banner | 401 401 200 401 200 | 200 200 200 200 200
 GET /api/v1/ui/crates | 401 401 200 401 200 | 200 200 200 200 200
 GET /api/v1/ui/search?name=restricted | 401 401 200 401 200 | 200 200 200 200 200
 GET /api/v1/ui/crate_data?name=restricted | 401 401 200* 401 200* | 404 200* 200* 404 200*

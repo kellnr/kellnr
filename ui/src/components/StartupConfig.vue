@@ -99,6 +99,7 @@ interface SectionDescriptor {
 }
 
 const sectionDescriptors: SectionDescriptor[] = [
+  { key: 'banner', title: 'Banner', icon: 'mdi-bullhorn-outline' },
   { key: 'registry', title: 'Registry', icon: 'mdi-package-variant-closed' },
   { key: 'local', title: 'Local', icon: 'mdi-server' },
   { key: 'origin', title: 'Origin', icon: 'mdi-earth' },

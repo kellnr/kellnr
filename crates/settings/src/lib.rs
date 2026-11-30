@@ -1,3 +1,4 @@
+pub mod banner;
 pub mod cli;
 pub mod compile_time_config;
 mod config_source;
@@ -20,6 +21,7 @@ mod setup;
 mod toolchain;
 mod webhooks;
 
+pub use banner::{Banner, BannerSeverity};
 pub use cli::{CliResult, ResolvedSettings, ShowConfigOptions, cli_flag_map, parse_cli};
 pub use config_source::{ConfigSource, SourceMap};
 pub use docs::Docs;

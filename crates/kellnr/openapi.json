@@ -57,6 +57,99 @@
         "format": "int64",
         "type": "integer"
       },
+      "Banner": {
+        "description": "Optional notice shown to every web UI user under the header.",
+        "properties": {
+          "dismissible": {
+            "default": true,
+            "description": "Allow users to dismiss the banner in their browser",
+            "type": "boolean"
+          },
+          "enabled": {
+            "default": false,
+            "description": "Enable the banner",
+            "type": "boolean"
+          },
+          "message": {
+            "default": "",
+            "description": "Markdown message body",
+            "type": "string"
+          },
+          "severity": {
+            "default": null,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BannerSeverity",
+                "description": "Visual severity and icon of the banner. Unset shows no icon"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "default": null,
+            "description": "Optional title rendered above the message",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "dismissible",
+          "enabled",
+          "message",
+          "severity",
+          "title"
+        ],
+        "type": "object"
+      },
+      "BannerResponse": {
+        "properties": {
+          "dismissible": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "severity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BannerSeverity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled",
+          "message",
+          "dismissible"
+        ],
+        "type": "object"
+      },
+      "BannerSeverity": {
+        "description": "Visual severity of a banner.",
+        "enum": [
+          "info",
+          "warning",
+          "error",
+          "success"
+        ],
+        "type": "string"
+      },
       "ChannelInfo": {
         "description": "Channel information (e.g., \"stable\" -> \"1.75.0\")",
         "properties": {
@@ -2182,6 +2275,16 @@
       "Settings": {
         "description": "Pure configuration values, every leaf carries the active value, no\nprovenance attached. Provenance lives on the companion `SettingsProv`,\nwhich is built by [`build_prov_with_cli`] and stored in the app state for\nthe one handler (`/settings`) that needs it.",
         "properties": {
+          "banner": {
+            "$ref": "#/components/schemas/Banner",
+            "default": {
+              "dismissible": true,
+              "enabled": false,
+              "message": "",
+              "severity": null,
+              "title": null
+            }
+          },
           "cratesio_filter": {
             "$ref": "#/components/schemas/CratesioFilter",
             "default": {
@@ -2367,6 +2470,7 @@
           }
         },
         "required": [
+          "banner",
           "cratesio_filter",
           "docs",
           "gcs",
@@ -6049,6 +6153,27 @@
         "summary": "Delete a specific toolchain target",
         "tags": [
           "toolchains"
+        ]
+      }
+    },
+    "/api/v1/ui/banner": {
+      "get": {
+        "operationId": "banner",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BannerResponse"
+                }
+              }
+            },
+            "description": "The configured banner"
+          }
+        },
+        "summary": "Get the configured banner (public, shown to every visitor)",
+        "tags": [
+          "ui"
         ]
       }
     },

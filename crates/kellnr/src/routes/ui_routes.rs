@@ -24,6 +24,7 @@ pub(super) fn create_routes(state: AppStateData) -> OpenApiRouter<AppStateData> 
         .routes(routes!(ui::docs_enabled))
         .routes(routes!(ui::proxy_enabled))
         .routes(routes!(ui::sponsor_links_enabled))
+        .routes(routes!(ui::banner))
         .layer(middleware::from_fn_with_state(
             (state, Accepts::Session),
             auth_when_required,
