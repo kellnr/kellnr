@@ -2,12 +2,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::{Path as AxumPath, Query};
 use axum::http::{HeaderMap, StatusCode as HttpStatus, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use kellnr_common::version::Version;
 use kellnr_db::CrateVisibility;
 use kellnr_db::mock::MockDb;
+use kellnr_filter::FilterChain;
+use kellnr_settings::CratesioFilter;
 use kellnr_storage::object_storage::MemoryStorage;
 use kellnr_test_db::TestDb;
 use reqwest::Url;
@@ -20,13 +23,18 @@ const INDEX: &str = concat!(
     r#"{"name":"upstream","vers":"1.1.0","deps":[],"cksum":"bbb","features":{},"yanked":false}"#,
 );
 
-const API: &str = r#"{
-    "crate": {"description": "An upstream crate"},
-    "versions": [
-        {"num": "1.1.0", "license": null},
-        {"num": "1.0.0", "license": "MIT"}
-    ]
-}"#;
+/// The crate without its versions, as crates.io answers `?include=`.
+const API_CRATE: &str = r#"{"crate": {"description": "An upstream crate"}}"#;
+
+/// The versions of "upstream" on the fake crates.io API with their license.
+const API_VERSIONS: &[(&str, Option<&str>)] = &[("1.0.0", Some("MIT")), ("1.1.0", None)];
+
+fn api_version(num: &str) -> Option<serde_json::Value> {
+    API_VERSIONS
+        .iter()
+        .find(|(vers, _)| *vers == num)
+        .map(|(vers, license)| serde_json::json!({"num": vers, "license": license}))
+}
 
 /// A sync that waits only briefly between tries, so failing upstreams do not
 /// slow the tests down.
@@ -44,7 +52,39 @@ fn test_sync_with_storage(
     proxy: &kellnr_settings::Proxy,
     storage: Arc<CratesIoCrateStorage>,
 ) -> CratesioSync {
-    CratesioSync::with_retry_base_delay(db, client, proxy, storage, Duration::from_millis(10))
+    let config = SyncConfig {
+        db,
+        client,
+        proxy,
+        storage,
+        filters: FilterChain::default(),
+    };
+    CratesioSync::with_retry_base_delay(config, TEST_RETRY_BASE_DELAY)
+}
+
+const TEST_RETRY_BASE_DELAY: Duration = Duration::from_millis(10);
+
+/// Like [`test_sync`], for a Kellnr whose crates.io license filter needs the
+/// licenses.
+fn test_sync_with_license_filter(
+    db: Arc<dyn DbProvider>,
+    client: Client,
+    proxy: &kellnr_settings::Proxy,
+) -> CratesioSync {
+    let filters = FilterChain::cratesio(&CratesioFilter {
+        license_enabled: true,
+        license_allowed: vec!["MIT".to_string()],
+        ..CratesioFilter::default()
+    })
+    .unwrap();
+    let config = SyncConfig {
+        db,
+        client,
+        proxy,
+        storage: memory_storage(),
+        filters,
+    };
+    CratesioSync::with_retry_base_delay(config, TEST_RETRY_BASE_DELAY)
 }
 
 fn memory_storage() -> Arc<CratesIoCrateStorage> {
@@ -58,10 +98,80 @@ fn memory_storage() -> Arc<CratesIoCrateStorage> {
 struct Calls {
     index: AtomicUsize,
     api: AtomicUsize,
+    /// The versions whose license was requested, in order.
+    licenses: Mutex<Vec<String>>,
 }
 
-/// A fake crates.io with a sparse index and an API. `api_ok` false makes the
-/// API fail. The index answers slowly, so concurrent syncs overlap.
+impl Calls {
+    fn licenses(&self) -> Vec<String> {
+        self.licenses.lock().unwrap().clone()
+    }
+}
+
+/// The API routes of a fake crates.io. The crate is only served without its
+/// versions, like crates.io answers `?include=`, so a sync that asks for all
+/// versions fails. `api_ok` false makes every API request fail.
+fn fake_api(api_ok: bool, calls: Arc<Calls>) -> Router {
+    let list_versions_calls = calls.clone();
+    let single_version_calls = calls.clone();
+    Router::new()
+        .route(
+            "/api/{name}",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let calls = calls.clone();
+                async move {
+                    calls.api.fetch_add(1, Ordering::SeqCst);
+                    match (api_ok, query.get("include").map(String::as_str)) {
+                        (false, _) => HttpStatus::INTERNAL_SERVER_ERROR.into_response(),
+                        (true, Some("")) => API_CRATE.into_response(),
+                        (true, _) => HttpStatus::BAD_REQUEST.into_response(),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/{name}/versions",
+            get(move |Query(query): Query<Vec<(String, String)>>| {
+                let calls = list_versions_calls.clone();
+                async move {
+                    calls.api.fetch_add(1, Ordering::SeqCst);
+                    if !api_ok {
+                        return HttpStatus::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                    let nums: Vec<String> = query
+                        .into_iter()
+                        .filter(|(key, _)| key == "nums[]")
+                        .map(|(_, num)| num)
+                        .collect();
+                    calls.licenses.lock().unwrap().extend(nums.iter().cloned());
+                    let versions: Vec<_> = nums.iter().filter_map(|n| api_version(n)).collect();
+                    serde_json::json!({"versions": versions})
+                        .to_string()
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/api/{name}/{version}",
+            get(move |AxumPath((_, version)): AxumPath<(String, String)>| {
+                let calls = single_version_calls.clone();
+                async move {
+                    calls.api.fetch_add(1, Ordering::SeqCst);
+                    calls.licenses.lock().unwrap().push(version.clone());
+                    match api_version(&version) {
+                        Some(v) if api_ok => serde_json::json!({"version": v})
+                            .to_string()
+                            .into_response(),
+                        Some(_) => HttpStatus::INTERNAL_SERVER_ERROR.into_response(),
+                        None => HttpStatus::NOT_FOUND.into_response(),
+                    }
+                }
+            }),
+        )
+}
+
+/// A fake crates.io with a sparse index and the API of [`fake_api`]. The
+/// index answers slowly, so concurrent syncs overlap.
 async fn fake_cratesio(api_ok: bool, calls: Arc<Calls>) -> kellnr_settings::Proxy {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -84,20 +194,7 @@ async fn fake_cratesio(api_ok: bool, calls: Arc<Calls>) -> kellnr_settings::Prox
                 }
             }),
         )
-        .route(
-            "/api/{name}",
-            get(move || {
-                let calls = calls.clone();
-                async move {
-                    calls.api.fetch_add(1, Ordering::SeqCst);
-                    if api_ok {
-                        API.into_response()
-                    } else {
-                        HttpStatus::INTERNAL_SERVER_ERROR.into_response()
-                    }
-                }
-            }),
-        );
+        .merge(fake_api(api_ok, calls));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     kellnr_settings::Proxy {
@@ -141,6 +238,10 @@ async fn stored(db: &TestDb) -> Option<(Option<String>, HashMap<String, Option<S
 /// Stores the index of "upstream" with the entity tag `etag` and the
 /// description "stored".
 async fn store_upstream(db: &TestDb, etag: &str) {
+    store_upstream_with_licenses(db, etag, &HashMap::new()).await;
+}
+
+async fn store_upstream_with_licenses(db: &TestDb, etag: &str, licenses: &HashMap<String, String>) {
     let indices: Vec<IndexMetadata> = INDEX
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -151,7 +252,7 @@ async fn store_upstream(db: &TestDb, etag: &str) {
         "",
         Some("stored".to_string()),
         &indices,
-        &HashMap::new(),
+        licenses,
     )
     .await
     .unwrap();
@@ -166,7 +267,7 @@ async fn fetch_stores_index_and_licenses() {
     let calls = Arc::new(Calls::default());
     let proxy = fake_cratesio(true, calls.clone()).await;
     let db = TestDb::sqlite().await;
-    let sync = test_sync(db.provider(), Client::new(), &proxy);
+    let sync = test_sync_with_license_filter(db.provider(), Client::new(), &proxy);
 
     let synced = sync.sync(&upstream(), SyncSource::Fetch).await;
 
@@ -182,11 +283,74 @@ async fn fetch_stores_index_and_licenses() {
 }
 
 #[tokio::test]
+async fn sync_requests_only_licenses_that_are_not_stored() {
+    let calls = Arc::new(Calls::default());
+    let proxy = fake_cratesio(true, calls.clone()).await;
+    let db = TestDb::sqlite().await;
+    let stored_licenses = [("1.0.0".to_string(), "Apache-2.0".to_string())].into();
+    store_upstream_with_licenses(&db, "old-etag", &stored_licenses).await;
+    let sync = test_sync_with_license_filter(db.provider(), Client::new(), &proxy);
+
+    let synced = sync
+        .sync(
+            &upstream(),
+            SyncSource::Refresh {
+                etag: Some("old-etag".to_string()),
+                last_modified: None,
+            },
+        )
+        .await;
+
+    assert!(matches!(synced, SyncOutcome::Written(_)));
+    assert_eq!(vec!["1.1.0"], calls.licenses());
+    let (_, licenses) = stored(&db).await.unwrap();
+    assert_eq!(Some(&Some("Apache-2.0".to_string())), licenses.get("1.0.0"));
+    assert_eq!(
+        Some(&Some(UNKNOWN_LICENSE.to_string())),
+        licenses.get("1.1.0")
+    );
+}
+
+#[tokio::test]
+async fn licenses_are_requested_in_chunks() {
+    let calls = Arc::new(Calls::default());
+    let proxy = fake_cratesio(true, calls.clone()).await;
+    let db = TestDb::sqlite().await;
+    let mut sync = test_sync_with_license_filter(db.provider(), Client::new(), &proxy);
+    Arc::get_mut(&mut sync.inner).unwrap().licenses_per_request = 1;
+
+    sync.sync(&upstream(), SyncSource::Fetch).await;
+
+    // The description and one request per version
+    assert_eq!(3, calls.api.load(Ordering::SeqCst));
+    assert_eq!(vec!["1.0.0", "1.1.0"], calls.licenses());
+    let (_, licenses) = stored(&db).await.unwrap();
+    assert!(licenses.values().all(Option::is_some));
+}
+
+#[tokio::test]
+async fn sync_without_license_filter_requests_no_licenses() {
+    let calls = Arc::new(Calls::default());
+    let proxy = fake_cratesio(true, calls.clone()).await;
+    let db = TestDb::sqlite().await;
+    let sync = test_sync(db.provider(), Client::new(), &proxy);
+
+    let synced = sync.sync(&upstream(), SyncSource::Fetch).await;
+
+    assert!(matches!(synced, SyncOutcome::Written(_)));
+    assert!(calls.licenses().is_empty());
+    assert_eq!(1, calls.api.load(Ordering::SeqCst));
+    let (description, licenses) = stored(&db).await.unwrap();
+    assert_eq!(Some("An upstream crate".to_string()), description);
+    assert!(licenses.values().all(Option::is_none));
+}
+
+#[tokio::test]
 async fn api_failure_still_stores_index() {
     let calls = Arc::new(Calls::default());
     let proxy = fake_cratesio(false, calls.clone()).await;
     let db = TestDb::sqlite().await;
-    let sync = test_sync(db.provider(), Client::new(), &proxy);
+    let sync = test_sync_with_license_filter(db.provider(), Client::new(), &proxy);
 
     let synced = sync.sync(&upstream(), SyncSource::Fetch).await;
 
@@ -195,6 +359,33 @@ async fn api_failure_still_stores_index() {
     assert_eq!(None, description);
     assert_eq!(2, licenses.len());
     assert!(licenses.values().all(Option::is_none));
+    // The licenses are not requested from an API that just failed
+    assert_eq!(MAX_TRIES as usize, calls.api.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn license_of_a_version_is_fetched_and_stored_without_the_index() {
+    let calls = Arc::new(Calls::default());
+    let proxy = fake_cratesio(true, calls.clone()).await;
+    let db = TestDb::sqlite().await;
+    store_upstream(&db, "etag").await;
+    let sync = test_sync(db.provider(), Client::new(), &proxy);
+    let version = |v| Version::try_from(v).unwrap();
+
+    let mit = sync.fetch_license(&upstream(), &version("1.0.0")).await;
+    let none = sync.fetch_license(&upstream(), &version("1.1.0")).await;
+    let missing = sync.fetch_license(&upstream(), &version("9.9.9")).await;
+
+    assert_eq!(Some("MIT".to_string()), mit);
+    assert_eq!(Some(UNKNOWN_LICENSE.to_string()), none);
+    assert_eq!(None, missing);
+    assert_eq!(0, calls.index.load(Ordering::SeqCst));
+    let (_, licenses) = stored(&db).await.unwrap();
+    assert_eq!(Some(&Some("MIT".to_string())), licenses.get("1.0.0"));
+    assert_eq!(
+        Some(&Some(UNKNOWN_LICENSE.to_string())),
+        licenses.get("1.1.0")
+    );
 }
 
 #[tokio::test]
@@ -433,7 +624,7 @@ async fn flaky_cratesio(calls: Arc<Calls>) -> kellnr_settings::Proxy {
                         (HttpStatus::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "0")])
                             .into_response()
                     } else {
-                        API.into_response()
+                        API_CRATE.into_response()
                     }
                 }
             }),

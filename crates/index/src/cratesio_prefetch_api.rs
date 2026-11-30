@@ -1079,8 +1079,9 @@ mod tests {
         use std::collections::HashMap;
         use std::sync::Mutex;
 
-        use axum::extract::Path as AxumPath;
+        use axum::extract::{Path as AxumPath, Query};
         use axum::response::IntoResponse;
+        use kellnr_cratesio_sync::SyncConfig;
         use kellnr_settings::CratesioFilter;
         use kellnr_storage::cached_crate_storage::DynStorage;
         use kellnr_storage::fs_storage::FSStorage;
@@ -1113,7 +1114,12 @@ mod tests {
 
         /// A fake crates.io with the index, the API and downloads of "upstream".
         async fn fake_cratesio(upstream: Arc<Upstream>) -> TestServer {
-            let (index_up, api_up, dl_up) = (upstream.clone(), upstream.clone(), upstream);
+            let (index_up, api_up, versions_up, dl_up) = (
+                upstream.clone(),
+                upstream.clone(),
+                upstream.clone(),
+                upstream,
+            );
             let app = Router::new()
                 .route(
                     "/index/{a}/{b}/{name}",
@@ -1131,12 +1137,22 @@ mod tests {
                         let upstream = api_up.clone();
                         async move {
                             upstream.api_calls.fetch_add(1, Ordering::SeqCst);
+                            serde_json::json!({"crate": {"description": null}}).to_string()
+                        }
+                    }),
+                )
+                .route(
+                    "/api/{name}/versions",
+                    get(move |Query(query): Query<Vec<(String, String)>>| {
+                        let upstream = versions_up.clone();
+                        async move {
+                            upstream.api_calls.fetch_add(1, Ordering::SeqCst);
                             let versions: Vec<_> = VERSIONS
                                 .iter()
+                                .filter(|(num, _)| query.iter().any(|(k, v)| k == "nums[]" && v == num))
                                 .map(|(num, license)| serde_json::json!({"num": num, "license": license}))
                                 .collect();
-                            serde_json::json!({"crate": {"description": null}, "versions": versions})
-                                .to_string()
+                            serde_json::json!({"versions": versions}).to_string()
                         }
                     }),
                 )
@@ -1151,6 +1167,15 @@ mod tests {
                     }),
                 );
             TestServer::start(app).await
+        }
+
+        fn license_filter() -> FilterChain {
+            FilterChain::cratesio(&CratesioFilter {
+                license_enabled: true,
+                license_allowed: vec!["MIT".to_string()],
+                ..CratesioFilter::default()
+            })
+            .unwrap()
         }
 
         /// The licenses of "upstream" as `VERSIONS` lists them.
@@ -1198,7 +1223,13 @@ mod tests {
                 url: proxy.download_url().unwrap(),
                 storage: storage.clone(),
                 proxy_settings: Arc::new(proxy.clone()),
-                sync: CratesioSync::new(db, Client::new(), proxy, storage),
+                sync: CratesioSync::new(SyncConfig {
+                    db,
+                    client: Client::new(),
+                    proxy,
+                    storage,
+                    filters: filters.clone(),
+                }),
                 filters,
             };
             Worker {
@@ -1302,7 +1333,7 @@ mod tests {
             let upstream = Arc::new(Upstream::default());
             let server = fake_cratesio(upstream.clone()).await;
             let proxy = server.cratesio_proxy();
-            let worker = worker(&proxy, FilterChain::default()).await;
+            let worker = worker(&proxy, license_filter()).await;
 
             worker
                 .sender
@@ -1318,9 +1349,10 @@ mod tests {
                     .await;
 
             assert_eq!(2, synced.unwrap().len());
-            // The index came with the message, only the API is called
+            // The index came with the message, only the API is called for the
+            // description and the licenses
             assert_eq!(0, upstream.index_calls.load(Ordering::SeqCst));
-            assert_eq!(1, upstream.api_calls.load(Ordering::SeqCst));
+            assert_eq!(2, upstream.api_calls.load(Ordering::SeqCst));
             assert_eq!(
                 Some("MIT"),
                 stored_license(&worker, "1.0.0").await.as_deref()
@@ -1336,7 +1368,7 @@ mod tests {
             let upstream = Arc::new(Upstream::default());
             let server = fake_cratesio(upstream.clone()).await;
             let proxy = server.cratesio_proxy();
-            let worker = worker(&proxy, FilterChain::default()).await;
+            let worker = worker(&proxy, license_filter()).await;
             let update = || {
                 CratesioPrefetchMsg::Update(UpdateData {
                     name: upstream_name(),

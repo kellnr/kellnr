@@ -15,7 +15,7 @@ mod toolchains;
 mod users;
 mod webhooks;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -660,6 +660,22 @@ impl DbProvider for Database {
         version: &Version,
     ) -> DbResult<Option<CratesioVersionMeta>> {
         Database::get_cratesio_version_meta(self, crate_name, version).await
+    }
+
+    async fn get_cratesio_licensed_versions(
+        &self,
+        crate_name: &CanonicalName,
+    ) -> DbResult<HashSet<String>> {
+        Database::get_cratesio_licensed_versions(self, crate_name).await
+    }
+
+    async fn set_cratesio_license(
+        &self,
+        crate_name: &CanonicalName,
+        version: &Version,
+        license: &str,
+    ) -> DbResult<()> {
+        Database::set_cratesio_license(self, crate_name, version, license).await
     }
 
     async fn get_crate_license(

@@ -1,6 +1,10 @@
 //! Keeps the cached crates.io metadata of a crate in the database up to date:
 //! the index (with the checksums) and, from the crates.io API, the description
-//! and the license of each version.
+//! and, if a download filter needs it, the license of each version.
+//!
+//! The API requests are kept small, as crates.io asks for in its data access
+//! policy: the crate is requested without its versions, and licenses only for
+//! the versions that have none stored, as a published license cannot change.
 //!
 //! All writers go through [`CratesioSync`], which runs at most one sync per
 //! crate at a time. Callers that arrive while a sync of the same crate is
@@ -23,9 +27,11 @@ use kellnr_common::original_name::OriginalName;
 use kellnr_common::version::Version;
 use kellnr_db::DbProvider;
 use kellnr_db::provider::{CachedCratesioVersion, DbResult, PrefetchState};
+use kellnr_filter::FilterChain;
 use kellnr_storage::cratesio_crate_storage::CratesIoCrateStorage;
-use reqwest::{Client, RequestBuilder, Response, StatusCode};
+use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use tracing::{error, info, trace, warn};
 
 /// Tries of a request to crates.io that fails with a transport error, 429 or
@@ -36,6 +42,9 @@ const RETRY_BASE_DELAY: Duration = Duration::from_millis(500);
 /// Upper bound for the wait between tries, also if crates.io asks for a longer
 /// one with `Retry-After`.
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
+/// Versions whose license is requested with one request, the page size limit
+/// of the crates.io API.
+const LICENSES_PER_REQUEST: usize = 100;
 
 /// Where the index data of a sync comes from.
 pub enum SyncSource {
@@ -88,10 +97,21 @@ pub struct CratesioSync {
     inner: Arc<Inner>,
 }
 
+/// What a [`CratesioSync`] syncs with and into.
+pub struct SyncConfig<'a> {
+    pub db: Arc<dyn DbProvider>,
+    pub client: Client,
+    pub proxy: &'a kellnr_settings::Proxy,
+    /// The cached `.crate` files, to remove those deleted upstream.
+    pub storage: Arc<CratesIoCrateStorage>,
+    /// The crates.io download filters. Licenses are fetched only for crates
+    /// whose downloads a filter checks by license.
+    pub filters: FilterChain,
+}
+
 struct Inner {
     db: Arc<dyn DbProvider>,
     client: Client,
-    /// The cached `.crate` files, to remove those deleted upstream.
     storage: Arc<CratesIoCrateStorage>,
     remove_deleted: bool,
     /// An error only if the proxy is disabled, see [`kellnr_settings::Proxy::validate`].
@@ -99,39 +119,53 @@ struct Inner {
     api_url: Result<BaseUrl, BaseUrlError>,
     running: Mutex<HashMap<CanonicalName, Job>>,
     retry_base_delay: Duration,
+    filters: FilterChain,
+    licenses_per_request: usize,
 }
 
 impl CratesioSync {
-    pub fn new(
-        db: Arc<dyn DbProvider>,
-        client: Client,
-        proxy: &kellnr_settings::Proxy,
-        storage: Arc<CratesIoCrateStorage>,
-    ) -> Self {
-        Self::with_retry_base_delay(db, client, proxy, storage, RETRY_BASE_DELAY)
+    pub fn new(config: SyncConfig) -> Self {
+        Self::with_retry_base_delay(config, RETRY_BASE_DELAY)
     }
 
     /// Like [`Self::new`], with another first wait between tries, e.g. to keep
     /// tests of failing upstreams fast.
-    pub fn with_retry_base_delay(
-        db: Arc<dyn DbProvider>,
-        client: Client,
-        proxy: &kellnr_settings::Proxy,
-        storage: Arc<CratesIoCrateStorage>,
-        retry_base_delay: Duration,
-    ) -> Self {
+    pub fn with_retry_base_delay(config: SyncConfig, retry_base_delay: Duration) -> Self {
         Self {
             inner: Arc::new(Inner {
-                db,
-                client,
-                storage,
-                remove_deleted: proxy.remove_deleted_versions,
-                index_url: proxy.index_url(),
-                api_url: proxy.api_url(),
+                db: config.db,
+                client: config.client,
+                storage: config.storage,
+                remove_deleted: config.proxy.remove_deleted_versions,
+                index_url: config.proxy.index_url(),
+                api_url: config.proxy.api_url(),
                 running: Mutex::new(HashMap::new()),
                 retry_base_delay,
+                filters: config.filters,
+                licenses_per_request: LICENSES_PER_REQUEST,
             }),
         }
+    }
+
+    /// Fetches the license of a cached version and stores it, without a sync
+    /// of the crate. `None` if it could not be fetched; the error is logged.
+    pub async fn fetch_license(&self, name: &OriginalName, version: &Version) -> Option<String> {
+        let license = match self.inner.fetch_license(name, version).await {
+            Ok(license) => license,
+            Err(e) => {
+                warn!("Could not fetch the license of {name}@{version} from crates.io: {e}");
+                return None;
+            }
+        };
+        if let Err(e) = self
+            .inner
+            .db
+            .set_cratesio_license(&name.to_canonical(), version, &license)
+            .await
+        {
+            error!("Could not store the license of {name}@{version}: {e}");
+        }
+        Some(license)
     }
 
     /// Sync the crate, or wait for the sync of it that is already running, in
@@ -232,10 +266,7 @@ impl Inner {
         };
         // An API failure must not keep the index and checksums from being
         // written. The licenses stay unknown and are fetched on the next sync.
-        let info = self.fetch_crate_info(name).await.unwrap_or_else(|e| {
-            warn!("Could not fetch crate info of {name} from crates.io: {e}");
-            CrateInfo::default()
-        });
+        let info = self.fetch_crate_info(name, &metadata).await;
 
         match self
             .db
@@ -403,59 +434,170 @@ impl Inner {
         }
     }
 
-    /// Description and licenses of the crate from the crates.io API, from the
-    /// same request.
-    async fn fetch_crate_info(&self, name: &OriginalName) -> Result<CrateInfo, String> {
+    /// Description of the crate and the licenses of the versions in `index`
+    /// that have none stored, if a filter needs them. Without the
+    /// description, as the API failed, no licenses are requested.
+    async fn fetch_crate_info(&self, name: &OriginalName, index: &[IndexMetadata]) -> CrateInfo {
+        let description = match self.fetch_description(name).await {
+            Ok(description) => description,
+            Err(e) => {
+                warn!("Could not fetch the description of {name} from crates.io: {e}");
+                return CrateInfo::default();
+            }
+        };
+        let licenses = if self.filters.needs_license(name) {
+            self.fetch_missing_licenses(name, index).await
+        } else {
+            HashMap::new()
+        };
+        CrateInfo {
+            description,
+            licenses,
+        }
+    }
+
+    /// The crate without its versions, which can be several MB.
+    async fn fetch_description(&self, name: &OriginalName) -> Result<Option<String>, String> {
         #[derive(Deserialize)]
         struct Krate {
             description: Option<String>,
         }
         #[derive(Deserialize)]
-        struct ApiVersion {
-            num: String,
-            license: Option<String>,
-        }
-        #[derive(Deserialize)]
         struct ApiCrate {
             #[serde(rename = "crate")]
             krate: Krate,
-            #[serde(default)]
+        }
+
+        let mut url = self.api_endpoint(name)?;
+        url.set_query(Some("include="));
+        let api_crate: ApiCrate = self
+            .get_json(&format!("crate info of {name}"), || {
+                self.client.get(url.clone())
+            })
+            .await?;
+        Ok(api_crate.krate.description)
+    }
+
+    /// Licenses of the versions in `index` that have none stored. Versions
+    /// that could not be fetched are left out.
+    async fn fetch_missing_licenses(
+        &self,
+        name: &OriginalName,
+        index: &[IndexMetadata],
+    ) -> HashMap<String, String> {
+        let stored = match self
+            .db
+            .get_cratesio_licensed_versions(&name.to_canonical())
+            .await
+        {
+            Ok(stored) => stored,
+            Err(e) => {
+                error!("Could not get the stored licenses of {name}: {e}");
+                return HashMap::new();
+            }
+        };
+        let missing: Vec<&str> = index
+            .iter()
+            .map(|m| m.vers.as_str())
+            .filter(|vers| !stored.contains(*vers))
+            .collect();
+
+        let mut licenses = HashMap::with_capacity(missing.len());
+        for nums in missing.chunks(self.licenses_per_request) {
+            match self.fetch_licenses(name, nums).await {
+                Ok(fetched) => licenses.extend(fetched),
+                Err(e) => {
+                    warn!("Could not fetch the licenses of {name} from crates.io: {e}");
+                    break;
+                }
+            }
+        }
+        licenses
+    }
+
+    /// Licenses of the versions `nums`, at most `licenses_per_request`.
+    async fn fetch_licenses(
+        &self,
+        name: &OriginalName,
+        nums: &[&str],
+    ) -> Result<HashMap<String, String>, String> {
+        #[derive(Deserialize)]
+        struct ApiVersions {
             versions: Vec<ApiVersion>,
         }
 
-        let url = match &self.api_url {
-            Ok(api_url) => api_url.join(name),
-            Err(e) => return Err(format!("proxy.api {e}")),
-        };
-        let response = send_with_retries(
-            &format!("crate info of {name}"),
-            self.retry_base_delay,
-            || self.client.get(url.clone()),
-        )
-        .await
-        .and_then(Response::error_for_status)
-        .map_err(|e| e.to_string())?;
-        let api_crate = response
-            .json::<ApiCrate>()
-            .await
-            .map_err(|e| e.to_string())?;
-
-        let licenses = api_crate
+        let mut url = self.api_endpoint(&format!("{name}/versions"))?;
+        url.query_pairs_mut()
+            .extend_pairs(nums.iter().map(|num| ("nums[]", *num)))
+            .append_pair("per_page", &self.licenses_per_request.to_string());
+        let api_versions: ApiVersions = self
+            .get_json(&format!("licenses of {name}"), || {
+                self.client.get(url.clone())
+            })
+            .await?;
+        Ok(api_versions
             .versions
             .into_iter()
-            .map(|v| {
-                let license = v
-                    .license
-                    .filter(|l| !l.trim().is_empty())
-                    .unwrap_or_else(|| UNKNOWN_LICENSE.to_string());
-                (v.num, license)
-            })
-            .collect();
+            .map(ApiVersion::into_license)
+            .collect())
+    }
 
-        Ok(CrateInfo {
-            description: api_crate.krate.description,
-            licenses,
-        })
+    async fn fetch_license(
+        &self,
+        name: &OriginalName,
+        version: &Version,
+    ) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct ApiVersionOf {
+            version: ApiVersion,
+        }
+
+        let url = self.api_endpoint(&format!("{name}/{version}"))?;
+        let api_version: ApiVersionOf = self
+            .get_json(&format!("license of {name}@{version}"), || {
+                self.client.get(url.clone())
+            })
+            .await?;
+        Ok(api_version.version.into_license().1)
+    }
+
+    /// URL of `path` below `proxy.api`.
+    fn api_endpoint(&self, path: &str) -> Result<Url, String> {
+        match &self.api_url {
+            Ok(api_url) => Ok(api_url.join(path)),
+            Err(e) => Err(format!("proxy.api {e}")),
+        }
+    }
+
+    /// Sends the request with retries and parses the JSON of a successful
+    /// response.
+    async fn get_json<T: DeserializeOwned>(
+        &self,
+        what: &str,
+        request: impl Fn() -> RequestBuilder,
+    ) -> Result<T, String> {
+        let response = send_with_retries(what, self.retry_base_delay, request)
+            .await
+            .and_then(Response::error_for_status)
+            .map_err(|e| e.to_string())?;
+        response.json::<T>().await.map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Deserialize)]
+struct ApiVersion {
+    num: String,
+    license: Option<String>,
+}
+
+impl ApiVersion {
+    /// The version and its license, `UNKNOWN_LICENSE` if it declares none.
+    fn into_license(self) -> (String, String) {
+        let license = self
+            .license
+            .filter(|l| !l.trim().is_empty())
+            .unwrap_or_else(|| UNKNOWN_LICENSE.to_string());
+        (self.num, license)
     }
 }
 

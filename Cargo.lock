@@ -4231,6 +4231,7 @@ dependencies = [
  "futures-util",
  "kellnr-common",
  "kellnr-db",
+ "kellnr-filter",
  "kellnr-settings",
  "kellnr-storage",
  "kellnr-test-db",

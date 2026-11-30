@@ -359,6 +359,45 @@ impl Database {
             pubtime: m.pubtime.map(|p| p.and_utc()),
         }))
     }
+
+    pub(super) async fn get_cratesio_licensed_versions(
+        &self,
+        crate_name: &CanonicalName,
+    ) -> DbResult<HashSet<String>> {
+        let versions: Vec<String> = cratesio_meta::Entity::find()
+            .select_only()
+            .column(cratesio_meta::Column::Version)
+            .inner_join(cratesio_crate::Entity)
+            .filter(cratesio_crate::Column::Name.eq(crate_name))
+            .filter(cratesio_meta::Column::License.is_not_null())
+            .into_tuple()
+            .all(&self.db_con)
+            .await?;
+        Ok(versions.into_iter().collect())
+    }
+
+    pub(super) async fn set_cratesio_license(
+        &self,
+        crate_name: &CanonicalName,
+        version: &Version,
+        license: &str,
+    ) -> DbResult<()> {
+        let Some(krate) = cratesio_crate::Entity::find()
+            .filter(cratesio_crate::Column::Name.eq(crate_name))
+            .one(&self.db_con)
+            .await?
+        else {
+            return Ok(());
+        };
+        cratesio_meta::Entity::update_many()
+            .col_expr(cratesio_meta::Column::License, Expr::value(license))
+            .filter(cratesio_meta::Column::CratesIoFk.eq(krate.id))
+            .filter(cratesio_meta::Column::Version.eq(version.to_string()))
+            .filter(cratesio_meta::Column::License.is_null())
+            .exec(&self.db_con)
+            .await?;
+        Ok(())
+    }
 }
 
 /// The cached crate, if it is cached under the separators of `crate_name`.

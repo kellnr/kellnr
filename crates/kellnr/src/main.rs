@@ -9,8 +9,8 @@ use axum::routing::get;
 use axum_extra::extract::cookie::Key;
 use kellnr_common::background_tasks::{BackgroundTasks, FirstRound};
 use kellnr_common::cratesio_prefetch_msg::CratesioPrefetchMsg;
-use kellnr_cratesio_sync::CratesioSync;
 use kellnr_cratesio_sync::cratesio_downloader::build_client;
+use kellnr_cratesio_sync::{CratesioSync, SyncConfig};
 use kellnr_db::download_counter::DownloadCounter;
 use kellnr_db::{ConString, Database, DbProvider, PgConString, SqliteConString};
 use kellnr_filter::{DownloadFilters, IndexFilters};
@@ -211,12 +211,13 @@ async fn run_server(resolved: ResolvedSettings) {
         Duration::from_secs(settings.proxy.connect_timeout_seconds),
         Duration::from_secs(settings.proxy.request_timeout_seconds),
     );
-    let cratesio_sync = CratesioSync::new(
-        db.clone(),
-        proxy_client.clone(),
-        &settings.proxy,
-        cratesio_storage.clone(),
-    );
+    let cratesio_sync = CratesioSync::new(SyncConfig {
+        db: db.clone(),
+        client: proxy_client.clone(),
+        proxy: &settings.proxy,
+        storage: cratesio_storage.clone(),
+        filters: download_filters.cratesio.clone(),
+    });
 
     if settings.proxy.enabled {
         let prefetch_args = CratesIoPrefetchArgs {
