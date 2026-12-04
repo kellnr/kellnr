@@ -23,6 +23,10 @@ docker run \
 
 For more information about how to configure and run **kellnr**, check out the [documentation](https://kellnr.io/documentation).
 
+You can also deploy it on your own server with Appdonia:
+
+[![Deploy on Appdonia](https://appdonia.com/images/badges/deploy-on-appdonia.svg)](https://appdonia.com/self-host/kellnr)
+
 ## CLI Usage
 
 When running kellnr as a standalone binary, use the following commands:
