@@ -249,7 +249,7 @@ jobs:
           node-version: "24"
 
       - name: Install Just
-        uses: taiki-e/install-action@v2.90.8
+        uses: taiki-e/install-action@v2.90.12
         with: { tool: just }
 
       - name: Setup Rust
