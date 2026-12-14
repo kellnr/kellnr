@@ -171,18 +171,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Rust 1.100 makes cargo pass the rustc arguments of kellnr in an
-          # @argfile on Windows, which cargo-auditable 0.7.7 ignores, so the
-          # binary gets no dependency list. Remove the pin once it is fixed:
-          # https://github.com/kellnr/kellnr/issues/1533
           - target: x86_64-pc-windows-msvc
             runner: windows-latest
             asset: kellnr-x86_64-windows
-            toolchain: 1.99.1
+            toolchain: stable
           - target: aarch64-pc-windows-msvc
             runner: windows-11-arm
             asset: kellnr-aarch64-windows
-            toolchain: 1.99.1
+            toolchain: stable
     steps:
       - *checkout
 
