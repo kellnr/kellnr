@@ -9,6 +9,12 @@ use crate::publish_metadata::RegistryDep;
 /// Index URL that cargo sets as the registry of crates.io dependencies
 pub const CRATESIO_INDEX: &str = "https://github.com/rust-lang/crates.io-index";
 
+/// The docs.rs link of a crates.io crate version. docs.rs paths use the
+/// lowercase crate name.
+pub fn cratesio_docs_link(name: &str, version: &str) -> String {
+    format!("https://docs.rs/{}/{version}", name.to_lowercase())
+}
+
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CrateData {
     pub name: String,

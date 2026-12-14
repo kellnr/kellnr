@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDateTime;
 use kellnr_common::canonical_name::CanonicalName;
+use kellnr_common::crate_data::cratesio_docs_link;
 use kellnr_common::cratesio_prefetch_msg::{CratesioPrefetchMsg, UpdateData};
 use kellnr_common::index_metadata::IndexMetadata;
 use kellnr_common::original_name::OriginalName;
@@ -194,11 +195,7 @@ impl Database {
                         version: Set(index.vers.clone()),
                         downloads: Set(0),
                         crates_io_fk: Set(krate.id),
-                        documentation: Set(Some(format!(
-                            "https://docs.rs/{}/{}",
-                            crate_name.to_lowercase(),
-                            index.vers,
-                        ))),
+                        documentation: Set(Some(cratesio_docs_link(crate_name, &index.vers))),
                         license: Set(licenses.get(&index.vers).cloned()),
                     };
 

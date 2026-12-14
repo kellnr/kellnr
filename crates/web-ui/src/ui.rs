@@ -6,19 +6,24 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use kellnr_common::canonical_name::CanonicalName;
-use kellnr_common::crate_data::{CRATESIO_INDEX, CrateData};
+use kellnr_common::crate_data::{CRATESIO_INDEX, CrateData, cratesio_docs_link};
 use kellnr_common::crate_dependents::CrateDependents;
 use kellnr_common::crate_overview::CrateOverview;
+use kellnr_common::index_metadata::IndexMetadata;
 use kellnr_common::name_or_description::NameOrDescription;
 use kellnr_common::original_name::OriginalName;
 use kellnr_common::version::Version;
 use kellnr_db::error::DbError;
+use kellnr_db::provider::PrefetchState;
 use kellnr_db::{CrateSort, CrateTagFilter, DbProvider};
 use kellnr_docs::upload::upload_dir_and_prune;
+use kellnr_filter::IndexFilterChain;
 use kellnr_http::authz::{self, can_read_crate, crate_visibility};
 use kellnr_http::error::ApiError;
 use kellnr_http::identity::{AdminUser, AnyUser, Identity, SessionUser};
-use kellnr_http::state::{AppState, DbState, ProxyClientState, SettingsProvState, SettingsState};
+use kellnr_http::state::{
+    AppState, DbState, IndexFiltersState, ProxyClientState, SettingsProvState, SettingsState,
+};
 use kellnr_settings::{
     BannerSeverity, ConfigSource, Provenance, Settings, SettingsProv, SourceMap, cli_flag_map,
     compile_time_config, erased_serde, leaf_label, sources_from_prov,
@@ -363,6 +368,73 @@ pub struct CratesParams {
     category: Option<String>,
 }
 
+/// Shows each cached crates.io crate with its newest version the crates.io
+/// index filters serve to cargo, and the docs link of that version. The
+/// database holds the newest unfiltered version. A cached crate without a
+/// kept version is left out, as cargo does not find it either; the total of
+/// the page still counts it.
+async fn with_cargo_visible_versions(
+    crates: Vec<CrateOverview>,
+    filters: &IndexFilterChain,
+    db: &Arc<dyn DbProvider>,
+) -> Result<Vec<CrateOverview>, ApiError> {
+    if filters.is_empty() {
+        return Ok(crates);
+    }
+    let mut visible = Vec::with_capacity(crates.len());
+    for mut krate in crates {
+        if krate.is_cache {
+            let Some(version) = newest_kept_cratesio_version(&krate.name, filters, db).await?
+            else {
+                continue;
+            };
+            krate.version = version.to_string();
+            krate.documentation = Some(cratesio_docs_link(&krate.name, &krate.version));
+        }
+        visible.push(krate);
+    }
+    Ok(visible)
+}
+
+/// The newest version of the cached crates.io crate `name` that `filters`
+/// keep, read from the same index data the sparse index serves to cargo.
+async fn newest_kept_cratesio_version(
+    name: &str,
+    filters: &IndexFilterChain,
+    db: &Arc<dyn DbProvider>,
+) -> Result<Option<Version>, ApiError> {
+    // The name comes from the cache table, which stores crates.io names only.
+    let name = OriginalName::from_unchecked(name.to_string());
+    // Without validators the stored index is always returned.
+    let PrefetchState::NeedsUpdate(prefetch) = db
+        .is_cratesio_cache_up_to_date(&name, None, None)
+        .await
+        .map_err(|e| {
+            error!("Failed to load the cached crates.io index of {name}: {e}");
+            ApiError::from(StatusCode::INTERNAL_SERVER_ERROR)
+        })?
+    else {
+        return Ok(None);
+    };
+    let Some(kept) = filters.filter(&name, &prefetch.data) else {
+        return Ok(None);
+    };
+    Ok(kept
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| {
+            serde_json::from_slice::<IndexMetadata>(line)
+                .inspect_err(|e| warn!("Skipping an unreadable index entry of {name}: {e}"))
+                .ok()
+        })
+        .filter_map(|entry| {
+            Version::try_from(entry.vers.as_str())
+                .inspect_err(|_| warn!("Skipping invalid version {} of {name}", entry.vers))
+                .ok()
+        })
+        .max())
+}
+
 /// Logs a failed database query and returns a 500.
 fn db_error(e: &DbError) -> ApiError {
     error!("Database query failed: {e}");
@@ -394,6 +466,7 @@ pub async fn crates(
     Query(params): Query<CratesParams>,
     page: PageRequest,
     State(db): DbState,
+    State(index_filters): IndexFiltersState,
     user: Option<AnyUser>,
 ) -> Result<Json<Pagination>, ApiError> {
     let cache = params.cache.unwrap_or(false);
@@ -414,6 +487,7 @@ pub async fn crates(
         )
         .await
         .map_err(|e| db_error(&e))?;
+    let crates = with_cargo_visible_versions(crates, &index_filters.cratesio, &db).await?;
     let total = db
         .count_crate_overview_list(cache, &visibility, &tags)
         .await
@@ -448,6 +522,7 @@ pub async fn search(
     Query(params): Query<SearchParams>,
     page: PageRequest,
     State(db): DbState,
+    State(index_filters): IndexFiltersState,
     user: Option<AnyUser>,
 ) -> Result<Json<Pagination>, ApiError> {
     let cache = params.cache.unwrap_or(false);
@@ -462,6 +537,7 @@ pub async fn search(
         )
         .await
         .map_err(|e| db_error(&e))?;
+    let crates = with_cargo_visible_versions(crates, &index_filters.cratesio, &db).await?;
     let total = db
         .count_by_crate_name_and_description(params.name.as_str(), cache, &visibility)
         .await
@@ -1134,6 +1210,7 @@ mod tests {
     use kellnr_common::background_tasks::BackgroundTasks;
     use kellnr_common::crate_data::{CrateRegistryDep, CrateVersionData};
     use kellnr_common::crate_dependents::CrateDependent;
+    use kellnr_common::index_metadata::IndexMetadata;
     use kellnr_common::publish_metadata::{PublishMetadata, RegistryDep};
     use kellnr_db::UserFlags;
     use kellnr_db::test_utils::{
@@ -2226,6 +2303,108 @@ mod tests {
         let result: Pagination = json(get_with(state, "/search?name=foo", &cookie).await).await;
 
         assert_eq!(names(&result.crates), ["foo", "foo-secret"]);
+    }
+
+    /// Caches the crates.io crate `name` with versions published the given
+    /// number of days ago.
+    async fn add_cached_versions(db: &TestDb, name: &str, versions: &[(&str, i64)]) {
+        let entries: Vec<IndexMetadata> = versions
+            .iter()
+            .map(|(vers, days_ago)| IndexMetadata {
+                name: name.to_string(),
+                vers: (*vers).to_string(),
+                deps: vec![],
+                cksum: "cksum".to_string(),
+                features: std::collections::BTreeMap::new(),
+                features2: None,
+                pubtime: Some(chrono::Utc::now() - chrono::TimeDelta::days(*days_ago)),
+                yanked: false,
+                links: None,
+                v: Some(1),
+                rust_version: None,
+            })
+            .collect();
+        DbProvider::add_cratesio_prefetch_data(
+            &**db,
+            &OriginalName::from_unchecked(name.to_string()),
+            "etag",
+            "last_modified",
+            None,
+            &entries,
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cached_crates_show_the_newest_version_the_index_serves() {
+        struct Case {
+            name: &'static str,
+            min_release_age_days: u64,
+            versions: &'static [(&'static str, i64)],
+            expected: Option<&'static str>,
+        }
+        let cases = [
+            Case {
+                name: "a too young newest version is replaced by the newest old enough one",
+                min_release_age_days: 3,
+                versions: &[("1.9.0", 10), ("1.10.0", 5), ("1.11.0", 1)],
+                expected: Some("1.10.0"),
+            },
+            Case {
+                name: "a crate with only too young versions is left out",
+                min_release_age_days: 3,
+                versions: &[("1.0.0", 1)],
+                expected: None,
+            },
+            Case {
+                name: "without a minimum release age the newest version is shown",
+                min_release_age_days: 0,
+                versions: &[("1.0.0", 10), ("2.0.0", 1)],
+                expected: Some("2.0.0"),
+            },
+        ];
+
+        for case in cases {
+            for uri in ["/crates?cache=true", "/search?name=rocket&cache=true"] {
+                let (mut state, db) = sqlite_test_state().await;
+                let settings = Settings {
+                    cratesio_filter: kellnr_settings::CratesioFilter {
+                        min_release_age_seconds: case.min_release_age_days * 86_400,
+                        ..kellnr_settings::CratesioFilter::default()
+                    },
+                    ..kellnr_settings::test_settings()
+                };
+                state.index_filters =
+                    Arc::new(kellnr_filter::IndexFilters::from_settings(&settings).unwrap());
+                add_crate(&db, "rocket-own", "1.0.0").await;
+                add_cached_versions(&db, "rocket", case.versions).await;
+
+                let result: Pagination = json(get_with(state, uri, "").await).await;
+
+                let cached: Vec<(&str, Option<&str>)> = result
+                    .crates
+                    .iter()
+                    .filter(|c| c.is_cache)
+                    .map(|c| (c.version.as_str(), c.documentation.as_deref()))
+                    .collect();
+                let own: Vec<&str> = result
+                    .crates
+                    .iter()
+                    .filter(|c| !c.is_cache)
+                    .map(|c| c.version.as_str())
+                    .collect();
+                let docs = case.expected.map(|v| format!("https://docs.rs/rocket/{v}"));
+                let expected: Vec<(&str, Option<&str>)> = case
+                    .expected
+                    .map(|v| (v, docs.as_deref()))
+                    .into_iter()
+                    .collect();
+                assert_eq!(expected, cached, "{} ({uri})", case.name);
+                assert_eq!(["1.0.0"], own.as_slice(), "{} ({uri})", case.name);
+            }
+        }
     }
 
     #[tokio::test]
