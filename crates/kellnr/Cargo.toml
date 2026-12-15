@@ -39,6 +39,7 @@ utoipa-swagger-ui.workspace = true
 flume.workspace = true
 mime_guess.workspace = true
 serde.workspace = true
+subtle.workspace = true
 moka.workspace = true
 rustls.workspace = true
 # Not used directly; vendored-openssl links OpenSSL statically into the native

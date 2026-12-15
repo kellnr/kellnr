@@ -32,6 +32,7 @@ mod health_routes;
 mod kellnr_api_routes;
 #[cfg(test)]
 mod login_methods_tests;
+mod metrics_routes;
 mod oauth2_routes;
 mod toolchain_api_routes;
 mod ui_routes;
@@ -123,6 +124,9 @@ pub(crate) fn create_router(
         // axum's extractors.
         .layer(middleware::from_fn(errors_as_json))
         .nest("/docs", docs_service)
+        // Not part of the OpenAPI document and not wrapped in the JSON error
+        // format: Prometheus reads plain text.
+        .route("/metrics", get(metrics_routes::metrics))
         // Serve Swagger UI at /api/docs with OpenAPI spec at /api/openapi.json
         .merge(SwaggerUi::new("/api/docs").url("/api/openapi.json", api));
 

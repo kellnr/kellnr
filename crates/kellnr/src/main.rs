@@ -15,6 +15,7 @@ use kellnr_db::download_counter::DownloadCounter;
 use kellnr_db::{ConString, Database, DbProvider, PgConString, SqliteConString};
 use kellnr_filter::{DownloadFilters, IndexFilters};
 use kellnr_http::login_throttle::LoginThrottle;
+use kellnr_http::metrics::Metrics;
 use kellnr_http::state::AppStateData;
 use kellnr_http::token_cache::TokenCacheManager;
 use kellnr_index::cratesio_prefetch_api::{
@@ -384,6 +385,9 @@ async fn run_server(resolved: ResolvedSettings) {
         docs_storage,
         cratesio_prefetch_sender,
         token_cache,
+        metrics: Arc::new(Metrics::new(
+            kellnr_settings::compile_time_config::KELLNR_COMPTIME__VERSION,
+        )),
         login_throttle,
         toolchain_storage,
         download_counter,

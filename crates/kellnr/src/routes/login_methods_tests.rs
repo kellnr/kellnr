@@ -120,6 +120,8 @@ const ENDPOINTS: &[(&str, &str)] = &[
     ("GET", "/api/v1/cratesio/se/rd/serde"),
     ("GET", "/api/v1/cratesio?q=serde"),
     ("GET", "/api/v1/cratesio/dl/serde/1.0.0/download"),
+    // Prometheus metrics, opened only by the metrics token
+    ("GET", "/metrics"),
 ];
 
 /// Expected status codes per endpoint: first with `auth_required`, then
@@ -203,6 +205,7 @@ GET /api/v1/cratesio/config.json | 401 404 401 403 403 | 404 404 404 404 404
 GET /api/v1/cratesio/se/rd/serde | 401 404 401 403 403 | 404 404 404 404 404
 GET /api/v1/cratesio?q=serde | 401 404 401 403 403 | 404 404 404 404 404
 GET /api/v1/cratesio/dl/serde/1.0.0/download | 401 404 401 403 403 | 404 404 404 404 404
+GET /metrics | 401 401 401 401 401 | 401 401 401 401 401
 ";
 
 #[derive(Clone, Copy)]
@@ -233,6 +236,8 @@ impl TestApp {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = kellnr_settings::test_settings_in(dir.path());
         settings.toolchain.enabled = true;
+        settings.metrics.enabled = true;
+        settings.metrics.token = Some("m".repeat(32));
         let db = Arc::new(kellnr_test_db::sqlite_database(&settings).await);
         let admin = UserName::new("admin").unwrap();
         db.add_auth_token("test", &PlainToken::from(TOKEN), &admin)

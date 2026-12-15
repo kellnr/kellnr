@@ -22,6 +22,7 @@ use tokio::task::JoinHandle;
 
 use crate::identity::{Identity, Source};
 use crate::login_throttle::LoginThrottle;
+use crate::metrics::Metrics;
 use crate::state::{AppStateData, default_settings_prov};
 use crate::token::generate_token;
 use crate::token_cache::TokenCacheManager;
@@ -96,6 +97,7 @@ fn state_with_db(db: Arc<dyn DbProvider>) -> AppStateData {
         docs_storage,
         cratesio_prefetch_sender,
         token_cache,
+        metrics: Arc::new(Metrics::new("test")),
         login_throttle,
         toolchain_storage: None, // Toolchain storage disabled in tests by default
         download_counter,

@@ -1,0 +1,178 @@
+//! Prometheus metrics of Kellnr. Counters always count; `metrics.enabled` only
+//! gates the `/metrics` endpoint.
+
+use std::sync::atomic::AtomicU64;
+use std::sync::{Mutex, PoisonError};
+
+use kellnr_db::MetricsSnapshot;
+use prometheus_client::encoding::EncodeLabelSet;
+pub use prometheus_client::encoding::prometheus_text::CONTENT_TYPE;
+use prometheus_client::metrics::family::Family;
+use prometheus_client::metrics::gauge::Gauge;
+use prometheus_client::metrics::info::Info;
+use prometheus_client::registry::{Metric, Registry};
+
+type U64Gauge = Gauge<u64, AtomicU64>;
+
+const KELLNR: &str = "kellnr";
+const CRATESIO: &str = "cratesio";
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct OriginLabel {
+    origin: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct VersionLabel {
+    version: String,
+}
+
+/// The metrics of Kellnr and the registry that encodes them.
+#[derive(Debug)]
+pub struct Metrics {
+    registry: Registry,
+    crates: Family<OriginLabel, U64Gauge>,
+    crate_versions: Family<OriginLabel, U64Gauge>,
+    crate_downloads: Family<OriginLabel, U64Gauge>,
+    crates_size_bytes: U64Gauge,
+    doc_queue_length: U64Gauge,
+    webhook_queue_length: U64Gauge,
+    users: U64Gauge,
+    render_lock: Mutex<()>,
+}
+
+/// Values that are read at scrape time and are not counted by [`Metrics`].
+#[derive(Debug, Default)]
+pub struct ScrapeValues {
+    pub db: MetricsSnapshot,
+}
+
+impl Metrics {
+    #[must_use]
+    pub fn new(version: &str) -> Self {
+        let mut registry = Registry::with_prefix("kellnr");
+        registry.register(
+            "build",
+            "Build information of Kellnr",
+            Info::new(VersionLabel {
+                version: version.to_string(),
+            }),
+        );
+        Self {
+            crates: register(&mut registry, "crates", "Number of crates"),
+            crate_versions: register(&mut registry, "crate_versions", "Number of crate versions"),
+            crate_downloads: register(
+                &mut registry,
+                "crate_downloads",
+                "Sum of the download counts",
+            ),
+            crates_size_bytes: register(
+                &mut registry,
+                "crates_size_bytes",
+                "Sum of the sizes of all crate versions in bytes",
+            ),
+            doc_queue_length: register(
+                &mut registry,
+                "doc_queue_length",
+                "Entries in the docs build queue",
+            ),
+            webhook_queue_length: register(
+                &mut registry,
+                "webhook_queue_length",
+                "Webhook deliveries waiting for the first try or a retry",
+            ),
+            users: register(&mut registry, "users", "Number of users"),
+            registry,
+            render_lock: Mutex::new(()),
+        }
+    }
+
+    /// Sets the gauges from `values` and encodes the registry in the
+    /// Prometheus text format. Concurrent scrapes run one after the other, so
+    /// each output holds only its own values.
+    ///
+    /// # Errors
+    /// Fails if the registry cannot be encoded.
+    pub fn render(&self, values: &ScrapeValues) -> Result<String, std::fmt::Error> {
+        // The guarded data is `()`, so a poisoned lock holds nothing broken.
+        let _guard = self
+            .render_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let db = &values.db;
+        for (origin, totals) in [(KELLNR, db.kellnr), (CRATESIO, db.cratesio)] {
+            let label = OriginLabel { origin };
+            self.crates.get_or_create(&label).set(totals.crates);
+            self.crate_versions
+                .get_or_create(&label)
+                .set(totals.versions);
+            self.crate_downloads
+                .get_or_create(&label)
+                .set(totals.downloads);
+        }
+        self.crates_size_bytes.set(db.crates_size_bytes);
+        self.doc_queue_length.set(db.doc_queue_length);
+        self.webhook_queue_length.set(db.webhook_queue_length);
+        self.users.set(db.users);
+
+        let mut out = String::new();
+        prometheus_client::encoding::prometheus_text::encode(&mut out, &self.registry)?;
+        Ok(out)
+    }
+}
+
+/// Registers a new metric and returns the handle that sets its value.
+fn register<M: Metric + Clone + Default>(registry: &mut Registry, name: &str, help: &str) -> M {
+    let metric = M::default();
+    registry.register(name, help, metric.clone());
+    metric
+}
+
+#[cfg(test)]
+mod tests {
+    use kellnr_db::OriginTotals;
+
+    use super::*;
+
+    #[test]
+    fn render_reports_build_info_and_database_values() {
+        let metrics = Metrics::new("test");
+        let values = ScrapeValues {
+            db: MetricsSnapshot {
+                kellnr: OriginTotals {
+                    crates: 2,
+                    versions: 3,
+                    downloads: 40,
+                },
+                cratesio: OriginTotals {
+                    crates: 5,
+                    versions: 6,
+                    downloads: 70,
+                },
+                crates_size_bytes: 1024,
+                doc_queue_length: 8,
+                webhook_queue_length: 9,
+                users: 10,
+            },
+        };
+
+        let output = metrics.render(&values).unwrap();
+
+        let lines: Vec<&str> = output.lines().collect();
+        for expected in [
+            "kellnr_build_info{version=\"test\"} 1",
+            "kellnr_crates{origin=\"kellnr\"} 2",
+            "kellnr_crates{origin=\"cratesio\"} 5",
+            "kellnr_crate_versions{origin=\"kellnr\"} 3",
+            "kellnr_crate_versions{origin=\"cratesio\"} 6",
+            "kellnr_crate_downloads{origin=\"kellnr\"} 40",
+            "kellnr_crate_downloads{origin=\"cratesio\"} 70",
+            "kellnr_crates_size_bytes 1024",
+            "kellnr_doc_queue_length 8",
+            "kellnr_webhook_queue_length 9",
+            "kellnr_users 10",
+        ] {
+            assert!(lines.contains(&expected), "missing {expected}:\n{output}");
+        }
+    }
+}
