@@ -131,7 +131,7 @@ impl Metrics {
             "Time until the response head is ready",
             http_request_duration.clone(),
         );
-        Self {
+        let metrics = Self {
             crates: register(&mut registry, "crates", "Number of crates"),
             crate_versions: register(&mut registry, "crate_versions", "Number of crate versions"),
             crate_downloads: register(
@@ -174,7 +174,15 @@ impl Metrics {
             ),
             registry,
             render_lock: Mutex::new(()),
+        };
+        // Both series exist from the start: a series that appears with its
+        // first increment loses that increment in Prometheus' rate().
+        for lookup in [CacheLookup::Hit, CacheLookup::Miss] {
+            let _ = metrics.proxy_cache_requests.get_or_create(&ResultLabel {
+                result: result_label(lookup),
+            });
         }
+        metrics
     }
 
     pub fn record_proxy_cache(&self, lookup: CacheLookup) {
@@ -402,5 +410,22 @@ mod tests {
             !output.contains("kellnr_token_cache_requests_total"),
             "series of a disabled cache must be absent:\n{output}"
         );
+    }
+
+    #[test]
+    fn proxy_cache_series_start_at_zero() {
+        // A series that appears only with its first increment loses that
+        // increment in Prometheus' rate() and increase().
+        let output = Metrics::new("test")
+            .render(&ScrapeValues::default())
+            .unwrap();
+
+        let lines: Vec<&str> = output.lines().collect();
+        for expected in [
+            "kellnr_proxy_cache_requests_total{result=\"hit\"} 0",
+            "kellnr_proxy_cache_requests_total{result=\"miss\"} 0",
+        ] {
+            assert!(lines.contains(&expected), "missing {expected}:\n{output}");
+        }
     }
 }

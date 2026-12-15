@@ -661,6 +661,8 @@ mod tests {
             .lines()
             .filter(|line| line.starts_with("kellnr_proxy_cache_requests_total"))
             .map(str::to_string)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
             .collect()
     }
 
@@ -713,7 +715,10 @@ mod tests {
 
         assert_eq!(StatusCode::OK, status);
         assert_eq!(
-            vec!["kellnr_proxy_cache_requests_total{result=\"hit\"} 1"],
+            vec![
+                "kellnr_proxy_cache_requests_total{result=\"hit\"} 1",
+                "kellnr_proxy_cache_requests_total{result=\"miss\"} 0"
+            ],
             proxy_cache_lines(&metrics)
         );
     }
@@ -820,7 +825,10 @@ mod tests {
         assert_eq!(UPSTREAM_CRATE, &body[..]);
         assert!(kellnr.is_cached("upstream", "1.0.0").await);
         assert_eq!(
-            vec!["kellnr_proxy_cache_requests_total{result=\"miss\"} 1"],
+            vec![
+                "kellnr_proxy_cache_requests_total{result=\"hit\"} 0",
+                "kellnr_proxy_cache_requests_total{result=\"miss\"} 1"
+            ],
             kellnr.proxy_cache_lines()
         );
     }
@@ -922,7 +930,13 @@ mod tests {
         let (status, _) = kellnr.download("upstream", "1.1.0").await;
 
         assert_eq!(StatusCode::FORBIDDEN, status);
-        assert!(kellnr.proxy_cache_lines().is_empty());
+        assert_eq!(
+            vec![
+                "kellnr_proxy_cache_requests_total{result=\"hit\"} 0",
+                "kellnr_proxy_cache_requests_total{result=\"miss\"} 0"
+            ],
+            kellnr.proxy_cache_lines()
+        );
     }
 
     #[tokio::test]
