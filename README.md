@@ -78,6 +78,7 @@ The latest Kubernetes Helm chart can be found here: [Kellnr Helm Chart](https://
 - **Multi-Db support**: Kellnr supports multiple databases. You can use Sqlite or PostgreSQL as the storage backend for Kellnr.
 - **Local File System, S3 or GCS**: Kellnr supports the local file system, S3 or Google Cloud Storage as the storage backend for the crates.
 - **User and group management**: Kellnr supports user and group management. This means that you can create users and groups and assign them to crates. This is useful in a corporate environment, where you want to control the access to the crates. You can create read-only users or require authentication for crate-pulls.
+- **Metrics**: Kellnr can expose Prometheus metrics for monitoring with Prometheus and Grafana.
 
 ## Differences to crates.io
 
