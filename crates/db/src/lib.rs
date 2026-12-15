@@ -9,6 +9,7 @@ pub mod error;
 mod group;
 mod id;
 mod krate;
+mod metrics_snapshot;
 pub mod password;
 pub mod provider;
 mod tables;
@@ -24,6 +25,7 @@ pub use doc_queue_entry::DocQueueEntry;
 pub use group::Group;
 pub use id::{AuthTokenId, CrateId, GroupId, UserId};
 pub use krate::Crate;
+pub use metrics_snapshot::{MetricsSnapshot, OriginTotals};
 #[cfg(feature = "mock")]
 pub use provider::mock;
 pub use provider::{

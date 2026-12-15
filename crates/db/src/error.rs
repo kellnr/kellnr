@@ -32,6 +32,8 @@ pub enum DbError {
     CrateNotFoundWithId(i64),
     #[error("Failed to count crate versions")]
     FailedToCountCrateVersions,
+    #[error("Failed to sum crate sizes")]
+    FailedToSumCrateSizes,
     #[error("Failed to count total crate downloads")]
     FailedToCountTotalDownloads,
     #[error("Token not found")]

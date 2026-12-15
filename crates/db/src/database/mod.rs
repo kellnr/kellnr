@@ -4,6 +4,7 @@ mod crates;
 mod cratesio_cache;
 mod docs;
 mod groups;
+mod metrics;
 mod oauth2;
 mod operations;
 mod search;
@@ -51,7 +52,7 @@ use crate::provider::{
 use crate::tables::init_database;
 use crate::{
     AuthToken, AuthTokenId, ConString, CrateId, CrateMeta, DbProvider, DocBuild, DocQueueEntry,
-    Group, RecordedDocBuild, ToolchainTargetStatus, User, UserFlags,
+    Group, MetricsSnapshot, RecordedDocBuild, ToolchainTargetStatus, User, UserFlags,
 };
 
 const DB_DATE_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
@@ -481,6 +482,10 @@ impl DbProvider for Database {
 
     async fn get_total_downloads(&self) -> DbResult<u64> {
         Database::get_total_downloads(self).await
+    }
+
+    async fn get_metrics_snapshot(&self) -> DbResult<MetricsSnapshot> {
+        Database::get_metrics_snapshot(self).await
     }
 
     async fn get_top_crates_downloads(
