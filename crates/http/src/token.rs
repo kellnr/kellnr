@@ -226,7 +226,7 @@ pub struct NewTokenReqData {
 
 /// The credentials of an `Authorization` header value with the given auth
 /// `scheme`, which is compared case-insensitively as required by RFC 9110.
-fn strip_scheme<'a>(value: &'a str, scheme: &str) -> Option<&'a str> {
+pub fn strip_scheme<'a>(value: &'a str, scheme: &str) -> Option<&'a str> {
     let (prefix, rest) = value.split_at_checked(scheme.len())?;
     let credentials = rest.strip_prefix(' ')?;
     prefix.eq_ignore_ascii_case(scheme).then_some(credentials)

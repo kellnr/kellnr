@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::DbError;
 use crate::{
-    AuthToken, AuthTokenId, CrateId, DocBuild, DocQueueEntry, Group, RecordedDocBuild,
-    ToolchainTargetStatus, User, UserFlags, crate_meta,
+    AuthToken, AuthTokenId, CrateId, DocBuild, DocQueueEntry, Group, MetricsSnapshot,
+    RecordedDocBuild, ToolchainTargetStatus, User, UserFlags, crate_meta,
 };
 
 pub type DbResult<T> = Result<T, DbError>;
@@ -302,6 +302,7 @@ pub trait DbProvider: Send + Sync {
     async fn get_total_unique_crates(&self) -> DbResult<u64>;
     async fn get_total_crate_versions(&self) -> DbResult<u64>;
     async fn get_total_downloads(&self) -> DbResult<u64>;
+    async fn get_metrics_snapshot(&self) -> DbResult<MetricsSnapshot>;
     async fn get_top_crates_downloads(
         &self,
         top: u64,

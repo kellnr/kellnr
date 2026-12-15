@@ -17,6 +17,7 @@ use kellnr_storage::toolchain_storage::ToolchainStorage;
 use reqwest::Client;
 
 use crate::login_throttle::LoginThrottle;
+use crate::metrics::Metrics;
 use crate::token_cache::TokenCacheManager;
 
 pub type AppState = axum::extract::State<AppStateData>;
@@ -51,6 +52,7 @@ pub struct AppStateData {
     pub docs_storage: Arc<DocsStorage>,
     pub cratesio_prefetch_sender: Sender<CratesioPrefetchMsg>,
     pub token_cache: Arc<TokenCacheManager>,
+    pub metrics: Arc<Metrics>,
     /// Per-username throttle for password authentication attempts.
     pub login_throttle: Arc<LoginThrottle>,
     pub toolchain_storage: Option<Arc<ToolchainStorage>>,

@@ -4,8 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::response::Redirect;
-use axum::routing::get;
 use axum_extra::extract::cookie::Key;
 use kellnr_common::background_tasks::{BackgroundTasks, FirstRound};
 use kellnr_common::cratesio_prefetch_msg::CratesioPrefetchMsg;
@@ -15,6 +13,7 @@ use kellnr_db::download_counter::DownloadCounter;
 use kellnr_db::{ConString, Database, DbProvider, PgConString, SqliteConString};
 use kellnr_filter::{DownloadFilters, IndexFilters};
 use kellnr_http::login_throttle::LoginThrottle;
+use kellnr_http::metrics::Metrics;
 use kellnr_http::state::AppStateData;
 use kellnr_http::token_cache::TokenCacheManager;
 use kellnr_index::cratesio_prefetch_api::{
@@ -22,8 +21,7 @@ use kellnr_index::cratesio_prefetch_api::{
 };
 use kellnr_oauth2::OAuth2Handler;
 use kellnr_settings::{
-    CliResult, LogFormat, ResolvedSettings, SessionAge, Settings, ShowConfigOptions, UrlPathPrefix,
-    parse_cli,
+    CliResult, LogFormat, ResolvedSettings, SessionAge, Settings, ShowConfigOptions, parse_cli,
 };
 use kellnr_storage::cached_crate_storage::DynStorage;
 use kellnr_storage::cratesio_crate_storage::CratesIoCrateStorage;
@@ -168,6 +166,11 @@ async fn run_server(resolved: ResolvedSettings) {
 
     if let Err(e) = settings.banner.validate() {
         eprintln!("Error: invalid banner configuration: {e}");
+        std::process::exit(1);
+    }
+
+    if let Err(e) = settings.metrics.validate() {
+        eprintln!("Error: invalid metrics configuration: {e}");
         std::process::exit(1);
     }
 
@@ -379,6 +382,9 @@ async fn run_server(resolved: ResolvedSettings) {
         docs_storage,
         cratesio_prefetch_sender,
         token_cache,
+        metrics: Arc::new(Metrics::new(
+            kellnr_settings::compile_time_config::KELLNR_COMPTIME__VERSION,
+        )),
         login_throttle,
         toolchain_storage,
         download_counter,
@@ -392,7 +398,7 @@ async fn run_server(resolved: ResolvedSettings) {
     // Create router using the route module
     let mut app = routes::create_router(state, oauth2_handler);
     if !route_path_prefix.is_root() {
-        app = nest_under_path_prefix(app, &route_path_prefix);
+        app = routes::nest_under_path_prefix(app, &route_path_prefix);
     }
 
     // Start the server with graceful shutdown
@@ -427,16 +433,6 @@ async fn run_server(resolved: ResolvedSettings) {
     // drain, after the periodic flush stopped.
     download_counter_for_shutdown.flush().await;
     trace!("Download counters flushed. Shutting down.");
-}
-
-/// Serves `app` under `path_prefix`, which must not be the root, and
-/// redirects the bare prefix to the prefix with a trailing slash.
-fn nest_under_path_prefix(app: Router, path_prefix: &UrlPathPrefix) -> Router {
-    let path_prefix_with_trailing = format!("{path_prefix}/");
-    Router::new().nest(&path_prefix_with_trailing, app).route(
-        path_prefix.as_str(),
-        get(move || async move { Redirect::permanent(path_prefix_with_trailing.as_str()) }),
-    )
 }
 
 /// How long open requests may take to finish after a shutdown signal.
@@ -697,10 +693,11 @@ async fn init_oauth2_handler(
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use axum::routing::get;
     use bytes::Bytes;
     use kellnr_common::original_name::OriginalName;
     use kellnr_common::version::Version;
-    use kellnr_settings::test_settings;
+    use kellnr_settings::{UrlPathPrefix, test_settings};
     use kellnr_storage::docs_storage::DocsName;
 
     use super::*;
@@ -804,7 +801,7 @@ mod tests {
     async fn unknown_api_paths_under_the_path_prefix_are_not_found() {
         use tower::ServiceExt;
 
-        let app = nest_under_path_prefix(
+        let app = routes::nest_under_path_prefix(
             routes::create_router(kellnr_http::test_support::test_state(), None),
             &UrlPathPrefix::new("/registry"),
         );

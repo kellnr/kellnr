@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
+use kellnr_common::cache_stats::CacheLookup;
 use kellnr_common::original_name::OriginalName;
 use kellnr_common::version::Version;
 use kellnr_cratesio_sync::cratesio_downloader::{download_crate, has_checksum};
@@ -200,8 +201,10 @@ pub async fn download(
     }
 
     let file = if let Some(file) = cached {
+        state.metrics.record_proxy_cache(CacheLookup::Hit);
         file
     } else {
+        state.metrics.record_proxy_cache(CacheLookup::Miss);
         let url = state.settings.proxy.download_url().map_err(|e| {
             error!("Invalid proxy.url: {e}");
             StatusCode::INTERNAL_SERVER_ERROR
@@ -343,6 +346,7 @@ mod tests {
     use kellnr_cratesio_sync::SyncConfig;
     use kellnr_db::test_utils::test_drop_table;
     use kellnr_filter::DownloadFilters;
+    use kellnr_http::metrics::{Metrics, ScrapeValues};
     use kellnr_http::state::AppStateData;
     use kellnr_http::test_support::{TestServer, closed_port_url};
     use kellnr_settings::{CratesioFilter, LicenseUnknown, Settings};
@@ -525,6 +529,7 @@ mod tests {
         client: Router,
         storage: Arc<CratesIoCrateStorage>,
         db: Arc<dyn DbProvider>,
+        metrics: Arc<Metrics>,
         upstream: Arc<Upstream>,
         _upstream_server: TestServer,
     }
@@ -549,11 +554,13 @@ mod tests {
             let db: Arc<dyn DbProvider> =
                 Arc::new(kellnr_test_db::sqlite_database(&settings).await);
 
+            let metrics = Arc::new(Metrics::new("test"));
             TestKellnr {
                 data_dir,
-                client: app(settings, storage.clone(), db.clone()),
+                client: app(settings, storage.clone(), db.clone(), metrics.clone()),
                 storage,
                 db,
+                metrics,
                 upstream,
                 _upstream_server: upstream_server,
             }
@@ -595,6 +602,10 @@ mod tests {
                 .unwrap();
         }
 
+        fn proxy_cache_lines(&self) -> Vec<String> {
+            proxy_cache_lines(&self.metrics)
+        }
+
         fn api_calls(&self) -> usize {
             self.upstream.api_calls.load(Ordering::SeqCst)
         }
@@ -604,6 +615,7 @@ mod tests {
         settings: Settings,
         storage: Arc<CratesIoCrateStorage>,
         db: Arc<dyn DbProvider>,
+        metrics: Arc<Metrics>,
     ) -> Router {
         let download_filters = Arc::new(DownloadFilters::from_settings(&settings).unwrap());
         let proxy_client = kellnr_cratesio_sync::cratesio_downloader::CLIENT.clone();
@@ -625,6 +637,7 @@ mod tests {
             settings: settings.into(),
             cratesio_storage: storage,
             db,
+            metrics,
             ..kellnr_http::test_support::test_state()
         };
 
@@ -641,11 +654,23 @@ mod tests {
             .with_state(state)
     }
 
+    fn proxy_cache_lines(metrics: &Metrics) -> Vec<String> {
+        metrics
+            .render(&ScrapeValues::default())
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("kellnr_proxy_cache_requests_total"))
+            .map(str::to_string)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     /// A Kellnr on `db` with "upstream" 1.0.0 in the cache.
     async fn kellnr_with_cached_crate(
         db: Arc<dyn DbProvider>,
         filter: CratesioFilter,
-    ) -> (Router, tempfile::TempDir) {
+    ) -> (Router, tempfile::TempDir, Arc<Metrics>) {
         let data_dir = tempfile::tempdir().unwrap();
         let settings = Settings {
             proxy: kellnr_settings::Proxy {
@@ -665,7 +690,9 @@ mod tests {
             )
             .await
             .unwrap();
-        (app(settings, storage, db), data_dir)
+        let metrics = Arc::new(Metrics::new("test"));
+        let client = app(settings, storage, db, metrics.clone());
+        (client, data_dir, metrics)
     }
 
     async fn status_of(client: &Router, uri: &str) -> StatusCode {
@@ -681,11 +708,19 @@ mod tests {
     async fn cache_hit_without_filters_needs_no_database() {
         // The mock panics on any database call
         let db = Arc::new(kellnr_db::mock::MockDb::new());
-        let (client, _data_dir) = kellnr_with_cached_crate(db, CratesioFilter::default()).await;
+        let (client, _data_dir, metrics) =
+            kellnr_with_cached_crate(db, CratesioFilter::default()).await;
 
         let status = status_of(&client, "/api/v1/cratesio/upstream/1.0.0/download").await;
 
         assert_eq!(StatusCode::OK, status);
+        assert_eq!(
+            vec![
+                "kellnr_proxy_cache_requests_total{result=\"hit\"} 1",
+                "kellnr_proxy_cache_requests_total{result=\"miss\"} 0"
+            ],
+            proxy_cache_lines(&metrics)
+        );
     }
 
     #[tokio::test]
@@ -703,7 +738,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let (client, _data_dir) =
+        let (client, _data_dir, _metrics) =
             kellnr_with_cached_crate(db.provider(), license_filter(LicenseUnknown::Deny)).await;
         let download = || status_of(&client, "/api/v1/cratesio/upstream/1.0.0/download");
 
@@ -759,7 +794,12 @@ mod tests {
         let settings = kellnr_settings::test_settings();
         let storage = Box::new(MemoryStorage::new()) as DynStorage;
         let storage = Arc::new(CratesIoCrateStorage::new(&settings, storage));
-        let client = app(settings, storage, Arc::new(kellnr_db::mock::MockDb::new()));
+        let client = app(
+            settings,
+            storage,
+            Arc::new(kellnr_db::mock::MockDb::new()),
+            Arc::new(Metrics::new("test")),
+        );
 
         let r = client
             .oneshot(
@@ -784,6 +824,13 @@ mod tests {
         assert_eq!(StatusCode::OK, status);
         assert_eq!(UPSTREAM_CRATE, &body[..]);
         assert!(kellnr.is_cached("upstream", "1.0.0").await);
+        assert_eq!(
+            vec![
+                "kellnr_proxy_cache_requests_total{result=\"hit\"} 0",
+                "kellnr_proxy_cache_requests_total{result=\"miss\"} 1"
+            ],
+            kellnr.proxy_cache_lines()
+        );
     }
 
     #[cfg(unix)]
@@ -883,6 +930,13 @@ mod tests {
         let (status, _) = kellnr.download("upstream", "1.1.0").await;
 
         assert_eq!(StatusCode::FORBIDDEN, status);
+        assert_eq!(
+            vec![
+                "kellnr_proxy_cache_requests_total{result=\"hit\"} 0",
+                "kellnr_proxy_cache_requests_total{result=\"miss\"} 0"
+            ],
+            kellnr.proxy_cache_lines()
+        );
     }
 
     #[tokio::test]
@@ -978,7 +1032,8 @@ mod tests {
         ) -> (Router, TestDb, tempfile::TempDir) {
             let db = TestDb::sqlite().await;
             add_upstream(&*db, pubtime).await;
-            let (client, data_dir) = kellnr_with_cached_crate(db.provider(), filter).await;
+            let (client, data_dir, _metrics) =
+                kellnr_with_cached_crate(db.provider(), filter).await;
             (client, db, data_dir)
         }
 

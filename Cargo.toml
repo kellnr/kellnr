@@ -60,6 +60,7 @@ include_dir = "0.7.4"
 mime_guess = "2.0.5"
 mockall = "0.15.0"
 moka = { version = "0.12.15", features = ["future"] }
+prometheus-client = "0.26.0"
 object_store = { version = "0.14.0", default-features = false, features = ["aws", "fs", "gcp"] }
 openidconnect = { version = "4", default-features = false }
 percent-encoding = "2.3.2"

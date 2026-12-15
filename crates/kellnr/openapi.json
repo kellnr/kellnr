@@ -1388,6 +1388,20 @@
         ],
         "type": "object"
       },
+      "Metrics": {
+        "description": "Prometheus metrics endpoint (`/metrics`).",
+        "properties": {
+          "enabled": {
+            "default": false,
+            "description": "Serve Prometheus metrics at `/metrics`",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
       "MigrateDocsStorageResponse": {
         "description": "Response for [`migrate_docs_storage`].",
         "properties": {
@@ -2333,6 +2347,12 @@
               "level_web_server": "warn"
             }
           },
+          "metrics": {
+            "$ref": "#/components/schemas/Metrics",
+            "default": {
+              "enabled": false
+            }
+          },
           "oauth2": {
             "$ref": "#/components/schemas/OAuth2",
             "default": {
@@ -2473,6 +2493,7 @@
           "gcs",
           "local",
           "log",
+          "metrics",
           "oauth2",
           "origin",
           "postgresql",

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use kellnr_common::cache_stats::{CacheCounts, CacheLookup, CacheStats};
 use kellnr_common::original_name::OriginalName;
 use kellnr_common::version::Version;
 use kellnr_settings::{Registry, Settings};
@@ -18,6 +19,7 @@ pub struct CachedCrateStorage {
     pub doc_queue_path: PathBuf,
     storage: DynStorage,
     cache: Option<CrateCache>,
+    stats: CacheStats,
 }
 
 impl CachedCrateStorage {
@@ -26,6 +28,7 @@ impl CachedCrateStorage {
             doc_queue_path: settings.doc_queue_path(),
             storage,
             cache: build_cache(&settings.registry),
+            stats: CacheStats::default(),
         }
     }
 
@@ -73,11 +76,17 @@ impl CachedCrateStorage {
                 let storage = &self.storage;
                 let key = file_name.clone();
                 cache
-                    .try_get_with(
-                        file_name.into_inner(),
-                        async move { storage.get(&key).await },
-                    )
+                    .entry(file_name.into_inner())
+                    .or_try_insert_with(async move { storage.get(&key).await })
                     .await
+                    .map(|entry| {
+                        self.stats.record(if entry.is_fresh() {
+                            CacheLookup::Miss
+                        } else {
+                            CacheLookup::Hit
+                        });
+                        entry.into_value()
+                    })
                     .map_err(|e| Arc::try_unwrap(e).unwrap_or_else(StorageError::Shared))
             }
             None => self.storage.get(&file_name).await,
@@ -87,6 +96,11 @@ impl CachedCrateStorage {
             Err(e) if e.is_not_found() => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// Hits and misses of the in-memory cache, or `None` if it is disabled.
+    pub fn cache_counts(&self) -> Option<CacheCounts> {
+        self.cache.as_ref().map(|_| self.stats.counts())
     }
 
     async fn invalidate_path(&self, file_path: &StorageKey) {
@@ -377,6 +391,7 @@ mod tests {
 
         let result = cs.get(&name("missing"), &ver("1.0.0")).await.unwrap();
         assert_eq!(result, None);
+        assert_eq!(cs.cache_counts(), Some(CacheCounts::default()));
     }
 
     #[tokio::test]
@@ -390,9 +405,11 @@ mod tests {
         let r1 = cs.get(&name("mycrate"), &ver("1.0.0")).await.unwrap();
         assert_eq!(r1, Some(Bytes::from_static(b"cached")));
 
-        // Second call should be served from cache
-        let r2 = cs.get(&name("mycrate"), &ver("1.0.0")).await.unwrap();
-        assert_eq!(r2, Some(Bytes::from_static(b"cached")));
+        // Later calls should be served from cache
+        for _ in 0..2 {
+            let r2 = cs.get(&name("mycrate"), &ver("1.0.0")).await.unwrap();
+            assert_eq!(r2, Some(Bytes::from_static(b"cached")));
+        }
 
         // Storage should only have been called once
         assert_eq!(
@@ -400,6 +417,7 @@ mod tests {
             1,
             "Storage should only be called once due to caching"
         );
+        assert_eq!(cs.cache_counts(), Some(CacheCounts { hits: 2, misses: 1 }));
     }
 
     #[tokio::test]
@@ -439,13 +457,18 @@ mod tests {
             assert_eq!(data.as_ref(), Some(&Bytes::from_static(b"data")));
         }
 
-        // try_get_with should coalesce: storage called at most a few times
+        // Loads should coalesce: storage called at most a few times
         // (exactly 1 in ideal case, but timing might cause 2-3)
         let count = m.get_count.load(Ordering::SeqCst);
         assert!(
             count <= 3,
             "Expected at most 3 storage reads due to coalescing, got {count}"
         );
+        // Only the calls that read the storage count as misses; callers that
+        // waited for a running load count as hits.
+        let counts = cs.cache_counts().unwrap();
+        assert_eq!(counts.misses, count as u64);
+        assert_eq!(counts.hits + counts.misses, 50);
     }
 
     #[tokio::test]
@@ -467,6 +490,7 @@ mod tests {
             2,
             "Without cache, storage should be called each time"
         );
+        assert_eq!(cs.cache_counts(), None);
     }
 
     #[tokio::test]

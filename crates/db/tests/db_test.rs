@@ -18,7 +18,7 @@ use kellnr_db::provider::PrefetchState;
 use kellnr_db::test_utils::*;
 use kellnr_db::{
     AuthTokenId, CrateId, CrateSort, CrateTagFilter, CrateVisibility, DbProvider, DocBuild,
-    DocBuildStatus, DocQueueEntry, UserFlags, UserId,
+    DocBuildStatus, DocQueueEntry, MetricsSnapshot, OriginTotals, UserFlags, UserId,
 };
 use kellnr_db_testcontainer::db_test;
 use serde_json::json;
@@ -6695,4 +6695,80 @@ async fn get_doc_queue_removes_entries_with_invalid_versions(test_db: &kellnr_db
     assert_eq!(1, entries.len());
     assert_eq!(Version::try_from("1.0.0").unwrap(), entries[0].version);
     assert_eq!(1, test_db.get_doc_queue().await.unwrap().len());
+}
+
+#[db_test]
+async fn metrics_snapshot_counts_crates_queues_and_users(test_db: &kellnr_db::Database) {
+    for (name, version, downloads) in [
+        ("crate1", "1.0.0", 5),
+        ("crate1", "2.0.0", 7),
+        ("crate2", "1.0.0", 3),
+    ] {
+        TestCrateBuilder::new(test_db)
+            .name(name)
+            .version(version)
+            .downloads(downloads)
+            .build()
+            .await
+            .unwrap();
+    }
+    test_add_cached_crate_with_downloads(test_db, "cached", "1.0.0", 10)
+        .await
+        .unwrap();
+    test_add_cached_crate(test_db, "cached", "2.0.0")
+        .await
+        .unwrap();
+    for version in ["1.0.0", "2.0.0"] {
+        test_db
+            .add_doc_queue(
+                &OriginalName::try_from("crate1").unwrap(),
+                &Version::try_from(version).unwrap(),
+                &PathBuf::from("/tmp/foo"),
+            )
+            .await
+            .unwrap();
+    }
+    test_db
+        .register_webhook(Webhook {
+            id: None,
+            event: WebhookEvent::CrateUpdate,
+            callback_url: "https://update-service.io".to_string(),
+            name: None,
+            secret: None,
+        })
+        .await
+        .unwrap();
+    test_db
+        .add_webhook_queue(WebhookEvent::CrateUpdate, json!({"test": "data"}))
+        .await
+        .unwrap();
+    for user in ["user1", "user2"] {
+        test_db
+            .add_user(&UserName::new(user).unwrap(), "pwd", UserFlags::normal())
+            .await
+            .unwrap();
+    }
+
+    let snapshot = test_db.get_metrics_snapshot().await.unwrap();
+
+    // The migrated database already holds the user `admin`. Each crate is stored with 1024 bytes.
+    assert_eq!(
+        MetricsSnapshot {
+            kellnr: OriginTotals {
+                crates: 2,
+                versions: 3,
+                downloads: 15,
+            },
+            cratesio: OriginTotals {
+                crates: 1,
+                versions: 2,
+                downloads: 10,
+            },
+            crates_size_bytes: 3 * 1024,
+            doc_queue_length: 2,
+            webhook_queue_length: 1,
+            users: 3,
+        },
+        snapshot
+    );
 }
