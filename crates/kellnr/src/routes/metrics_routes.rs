@@ -27,7 +27,12 @@ pub(super) async fn metrics(axum::extract::State(state): AppState, headers: Head
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    match state.metrics.render(&ScrapeValues { db }) {
+    match state.metrics.render(&ScrapeValues {
+        db,
+        memory_cache_kellnr: state.crate_storage.cache_counts(),
+        memory_cache_cratesio: state.cratesio_storage.cache_counts(),
+        token_cache: state.token_cache.counts(),
+    }) {
         Ok(body) => ([(header::CONTENT_TYPE, CONTENT_TYPE)], body).into_response(),
         Err(e) => {
             error!("Failed to encode the metrics: {e}");

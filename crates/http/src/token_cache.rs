@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use kellnr_common::account_name::UserName;
+use kellnr_common::cache_stats::{CacheCounts, CacheLookup, CacheStats};
 use moka::future::Cache;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,6 +18,7 @@ pub struct TokenCacheManager {
     /// started before an invalidation must not cache its (possibly stale)
     /// result, so inserts are tied to the generation read before the lookup.
     generation: AtomicU64,
+    stats: CacheStats,
 }
 
 impl TokenCacheManager {
@@ -42,14 +44,24 @@ impl TokenCacheManager {
         Self {
             cache,
             generation: AtomicU64::new(0),
+            stats: CacheStats::default(),
         }
     }
 
     pub async fn get(&self, token: &str) -> Option<CachedTokenData> {
-        match &self.cache {
-            Some(cache) => cache.get(token).await,
-            None => None,
-        }
+        let cache = self.cache.as_ref()?;
+        let data = cache.get(token).await;
+        self.stats.record(if data.is_some() {
+            CacheLookup::Hit
+        } else {
+            CacheLookup::Miss
+        });
+        data
+    }
+
+    /// Hits and misses of `get`, or `None` if the cache is disabled.
+    pub fn counts(&self) -> Option<CacheCounts> {
+        self.cache.as_ref().map(|_| self.stats.counts())
     }
 
     /// Current invalidation generation. Read it before the database lookup
@@ -121,6 +133,7 @@ mod tests {
             )
             .await;
         assert!(cache.get("token123").await.is_none());
+        assert_eq!(cache.counts(), None);
     }
 
     #[tokio::test]
@@ -138,6 +151,9 @@ mod tests {
 
         let retrieved = cache.get("token123").await;
         assert!(retrieved.is_some());
+        assert!(cache.get("token123").await.is_some());
+        assert!(cache.get("other").await.is_none());
+        assert_eq!(cache.counts(), Some(CacheCounts { hits: 2, misses: 1 }));
         let retrieved = retrieved.unwrap();
         assert_eq!(retrieved.user, "test_user");
         assert!(retrieved.is_admin);

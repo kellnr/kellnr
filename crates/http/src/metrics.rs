@@ -1,13 +1,14 @@
 //! Prometheus metrics of Kellnr. Counters always count; `metrics.enabled` only
 //! gates the `/metrics` endpoint.
 
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
+use kellnr_common::cache_stats::{CacheCounts, CacheLookup};
 use kellnr_db::MetricsSnapshot;
 use kellnr_settings::UrlPathPrefix;
 use prometheus_client::encoding::EncodeLabelSet;
@@ -27,6 +28,32 @@ const CRATESIO: &str = "cratesio";
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct OriginLabel {
     origin: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct ResultLabel {
+    result: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct OriginResultLabel {
+    origin: &'static str,
+    result: &'static str,
+}
+
+fn result_label(lookup: CacheLookup) -> &'static str {
+    match lookup {
+        CacheLookup::Hit => "hit",
+        CacheLookup::Miss => "miss",
+    }
+}
+
+/// Hits and misses with their lookup kind, in output order.
+fn by_lookup(counts: CacheCounts) -> [(CacheLookup, u64); 2] {
+    [
+        (CacheLookup::Hit, counts.hits),
+        (CacheLookup::Miss, counts.misses),
+    ]
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -67,13 +94,21 @@ pub struct Metrics {
     users: U64Gauge,
     http_requests: Family<HttpLabels, Counter>,
     http_request_duration: Family<RouteLabels, Histogram, fn() -> Histogram>,
+    proxy_cache_requests: Family<ResultLabel, Counter>,
+    memory_cache_requests: Family<OriginResultLabel, Counter>,
+    token_cache_requests: Family<ResultLabel, Counter>,
     render_lock: Mutex<()>,
 }
 
 /// Values that are read at scrape time and are not counted by [`Metrics`].
+/// A cache count is `None` if the cache is disabled; its series are then
+/// absent.
 #[derive(Debug, Default)]
 pub struct ScrapeValues {
     pub db: MetricsSnapshot,
+    pub memory_cache_kellnr: Option<CacheCounts>,
+    pub memory_cache_cratesio: Option<CacheCounts>,
+    pub token_cache: Option<CacheCounts>,
 }
 
 impl Metrics {
@@ -122,9 +157,31 @@ impl Metrics {
             users: register(&mut registry, "users", "Number of users"),
             http_requests: register(&mut registry, "http_requests", "Finished HTTP requests"),
             http_request_duration,
+            proxy_cache_requests: register(
+                &mut registry,
+                "proxy_cache_requests",
+                "Crates.io downloads served from the storage (hit) or fetched from crates.io (miss)",
+            ),
+            memory_cache_requests: register(
+                &mut registry,
+                "memory_cache_requests",
+                "Lookups of existing crate files answered by the in-memory cache (hit) or read from the storage (miss)",
+            ),
+            token_cache_requests: register(
+                &mut registry,
+                "token_cache_requests",
+                "Token and basic auth lookups answered by the token cache (hit) or not (miss)",
+            ),
             registry,
             render_lock: Mutex::new(()),
         }
+    }
+
+    pub fn record_proxy_cache(&self, lookup: CacheLookup) {
+        let label = ResultLabel {
+            result: result_label(lookup),
+        };
+        self.proxy_cache_requests.get_or_create(&label).inc();
     }
 
     /// Sets the gauges from `values` and encodes the registry in the
@@ -154,6 +211,23 @@ impl Metrics {
         self.doc_queue_length.set(db.doc_queue_length);
         self.webhook_queue_length.set(db.webhook_queue_length);
         self.users.set(db.users);
+
+        for (origin, counts) in [
+            (KELLNR, values.memory_cache_kellnr),
+            (CRATESIO, values.memory_cache_cratesio),
+        ] {
+            store_counts(&self.memory_cache_requests, counts, |lookup| {
+                OriginResultLabel {
+                    origin,
+                    result: result_label(lookup),
+                }
+            });
+        }
+        store_counts(&self.token_cache_requests, values.token_cache, |lookup| {
+            ResultLabel {
+                result: result_label(lookup),
+            }
+        });
 
         let mut out = String::new();
         prometheus_client::encoding::prometheus_text::encode(&mut out, &self.registry)?;
@@ -241,6 +315,24 @@ fn method_label(method: &axum::http::Method) -> &'static str {
     }
 }
 
+/// Copies the hits and misses of a cache into `family`. A disabled cache
+/// (`None`) creates no series.
+fn store_counts<L>(
+    family: &Family<L, Counter>,
+    counts: Option<CacheCounts>,
+    label: impl Fn(CacheLookup) -> L,
+) where
+    L: Clone + std::hash::Hash + Eq,
+{
+    let Some(counts) = counts else { return };
+    for (lookup, value) in by_lookup(counts) {
+        family
+            .get_or_create(&label(lookup))
+            .inner()
+            .store(value, Ordering::Relaxed);
+    }
+}
+
 /// Registers a new metric and returns the handle that sets its value.
 fn register<M: Metric + Clone + Default>(registry: &mut Registry, name: &str, help: &str) -> M {
     let metric = M::default();
@@ -274,7 +366,13 @@ mod tests {
                 webhook_queue_length: 9,
                 users: 10,
             },
+            memory_cache_kellnr: Some(CacheCounts { hits: 7, misses: 1 }),
+            memory_cache_cratesio: Some(CacheCounts { hits: 3, misses: 4 }),
+            token_cache: None,
         };
+        metrics.record_proxy_cache(CacheLookup::Hit);
+        metrics.record_proxy_cache(CacheLookup::Hit);
+        metrics.record_proxy_cache(CacheLookup::Miss);
 
         let output = metrics.render(&values).unwrap();
 
@@ -291,8 +389,18 @@ mod tests {
             "kellnr_doc_queue_length 8",
             "kellnr_webhook_queue_length 9",
             "kellnr_users 10",
+            "kellnr_proxy_cache_requests_total{result=\"hit\"} 2",
+            "kellnr_proxy_cache_requests_total{result=\"miss\"} 1",
+            "kellnr_memory_cache_requests_total{origin=\"kellnr\",result=\"hit\"} 7",
+            "kellnr_memory_cache_requests_total{origin=\"kellnr\",result=\"miss\"} 1",
+            "kellnr_memory_cache_requests_total{origin=\"cratesio\",result=\"hit\"} 3",
+            "kellnr_memory_cache_requests_total{origin=\"cratesio\",result=\"miss\"} 4",
         ] {
             assert!(lines.contains(&expected), "missing {expected}:\n{output}");
         }
+        assert!(
+            !output.contains("kellnr_token_cache_requests_total"),
+            "series of a disabled cache must be absent:\n{output}"
+        );
     }
 }
