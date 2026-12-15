@@ -2,13 +2,20 @@
 //! gates the `/metrics` endpoint.
 
 use std::sync::atomic::AtomicU64;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
+use axum::extract::{MatchedPath, Request, State};
+use axum::middleware::Next;
+use axum::response::Response;
 use kellnr_db::MetricsSnapshot;
+use kellnr_settings::UrlPathPrefix;
 use prometheus_client::encoding::EncodeLabelSet;
 pub use prometheus_client::encoding::prometheus_text::CONTENT_TYPE;
+use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
+use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::metrics::info::Info;
 use prometheus_client::registry::{Metric, Registry};
 
@@ -27,6 +34,26 @@ struct VersionLabel {
     version: String,
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct HttpLabels {
+    route: String,
+    method: &'static str,
+    status: u16,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct RouteLabels {
+    route: String,
+    method: &'static str,
+}
+
+/// Label value of an unmatched route or an unknown method.
+const OTHER: &str = "other";
+
+fn new_duration_histogram() -> Histogram {
+    Histogram::new(exponential_buckets(0.005, 2.0, 12))
+}
+
 /// The metrics of Kellnr and the registry that encodes them.
 #[derive(Debug)]
 pub struct Metrics {
@@ -38,6 +65,8 @@ pub struct Metrics {
     doc_queue_length: U64Gauge,
     webhook_queue_length: U64Gauge,
     users: U64Gauge,
+    http_requests: Family<HttpLabels, Counter>,
+    http_request_duration: Family<RouteLabels, Histogram, fn() -> Histogram>,
     render_lock: Mutex<()>,
 }
 
@@ -57,6 +86,15 @@ impl Metrics {
             Info::new(VersionLabel {
                 version: version.to_string(),
             }),
+        );
+        let http_request_duration =
+            Family::<RouteLabels, Histogram, fn() -> Histogram>::new_with_constructor(
+                new_duration_histogram,
+            );
+        registry.register(
+            "http_request_duration_seconds",
+            "Time until the response head is ready",
+            http_request_duration.clone(),
         );
         Self {
             crates: register(&mut registry, "crates", "Number of crates"),
@@ -82,6 +120,8 @@ impl Metrics {
                 "Webhook deliveries waiting for the first try or a retry",
             ),
             users: register(&mut registry, "users", "Number of users"),
+            http_requests: register(&mut registry, "http_requests", "Finished HTTP requests"),
+            http_request_duration,
             registry,
             render_lock: Mutex::new(()),
         }
@@ -118,6 +158,86 @@ impl Metrics {
         let mut out = String::new();
         prometheus_client::encoding::prometheus_text::encode(&mut out, &self.registry)?;
         Ok(out)
+    }
+}
+
+/// State of [`track_http_requests`].
+#[derive(Clone, Debug)]
+pub struct HttpMetrics {
+    metrics: Arc<Metrics>,
+    route_prefix: UrlPathPrefix,
+}
+
+impl HttpMetrics {
+    /// `route_prefix` is the `origin.path` the router is nested under. It is
+    /// removed from the route label, so the labels are the same in every
+    /// installation.
+    #[must_use]
+    pub fn new(metrics: Arc<Metrics>, route_prefix: UrlPathPrefix) -> Self {
+        Self {
+            metrics,
+            route_prefix,
+        }
+    }
+}
+
+/// Counts and times every request by route template, method and status. Raw
+/// paths never become label values, so the label set stays bounded.
+pub async fn track_http_requests(
+    State(http): State<HttpMetrics>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let labels = RouteLabels {
+        route: route_label(
+            request.extensions().get::<MatchedPath>(),
+            &http.route_prefix,
+        ),
+        method: method_label(request.method()),
+    };
+    let start = Instant::now();
+
+    let response = next.run(request).await;
+
+    let elapsed = start.elapsed().as_secs_f64();
+    let metrics = &http.metrics;
+    metrics
+        .http_request_duration
+        .get_or_create(&labels)
+        .observe(elapsed);
+    let RouteLabels { route, method } = labels;
+    metrics
+        .http_requests
+        .get_or_create(&HttpLabels {
+            route,
+            method,
+            status: response.status().as_u16(),
+        })
+        .inc();
+    response
+}
+
+fn route_label(matched: Option<&MatchedPath>, prefix: &UrlPathPrefix) -> String {
+    let Some(matched) = matched.map(MatchedPath::as_str) else {
+        return OTHER.to_string();
+    };
+    match matched.strip_prefix(prefix.as_str()) {
+        Some(route) if route.starts_with('/') => route.to_string(),
+        _ => matched.to_string(),
+    }
+}
+
+fn method_label(method: &axum::http::Method) -> &'static str {
+    use axum::http::Method;
+    match *method {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::DELETE => "DELETE",
+        Method::PATCH => "PATCH",
+        Method::OPTIONS => "OPTIONS",
+        _ => OTHER,
     }
 }
 

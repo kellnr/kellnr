@@ -50,14 +50,14 @@ mod tests {
 
     use axum::Router;
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{Method, Request};
     use kellnr_db::test_utils::{TestCrateBuilder, test_drop_table};
     use kellnr_http::state::AppStateData;
     use kellnr_http::test_support::sqlite_test_state;
     use tower::ServiceExt;
 
     use super::*;
-    use crate::routes::create_router;
+    use crate::routes::{create_router, nest_under_path_prefix};
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
@@ -145,6 +145,73 @@ mod tests {
             "kellnr_users 1",
         ] {
             assert!(lines.contains(&expected), "missing {expected}:\n{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn http_requests_are_counted_by_route_template() {
+        let rows = [("at the root", ""), ("under a path prefix", "/registry")];
+        for (name, path) in rows {
+            let (state, _db) = sqlite_test_state().await;
+            let mut state = with_metrics(state, true);
+            let mut settings = kellnr_settings::Settings::clone(&state.settings);
+            settings.origin.path = path.to_string();
+            state.settings = Arc::new(settings);
+            let prefix = state.settings.origin.path_prefix();
+            let mut router = create_router(state, None);
+            if !prefix.is_root() {
+                router = nest_under_path_prefix(router, &prefix);
+            }
+
+            for (method, uri) in [
+                (Method::GET, "/api/v1/health"),
+                (Method::GET, "/"),
+                (Method::GET, "/no/such/page"),
+                (Method::from_bytes(b"BREW").unwrap(), "/api/v1/health"),
+            ] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(format!("{prefix}{uri}"))
+                    .body(Body::empty())
+                    .unwrap();
+                router.clone().oneshot(request).await.unwrap();
+            }
+            let response = router
+                .oneshot(
+                    Request::get(format!("{prefix}/metrics"))
+                        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let body = body_text(response).await;
+
+            let lines: Vec<&str> = body.lines().collect();
+            for expected in [
+                r#"kellnr_http_requests_total{route="/api/v1/health",method="GET",status="200"} 1"#,
+                r#"kellnr_http_request_duration_seconds_count{route="/api/v1/health",method="GET"} 1"#,
+            ] {
+                assert!(
+                    lines.contains(&expected),
+                    "{name}: missing {expected}:\n{body}"
+                );
+            }
+            assert!(
+                body.contains(r#"route="other""#),
+                "{name}: no other route:\n{body}"
+            );
+            assert!(
+                body.contains(r#"route="/","#),
+                "{name}: no root route:\n{body}"
+            );
+            assert!(
+                body.contains(r#"method="other""#),
+                "{name}: no other method:\n{body}"
+            );
+            for leaked in ["/no/such/page", "BREW"] {
+                assert!(!body.contains(leaked), "{name}: {leaked} leaked:\n{body}");
+            }
         }
     }
 

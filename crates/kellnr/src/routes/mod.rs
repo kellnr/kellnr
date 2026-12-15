@@ -4,16 +4,17 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::middleware::Next;
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Redirect};
 use axum::routing::get;
 use axum::{Extension, Router, middleware};
 use kellnr_embedded_resources::{embedded_static_handler, embedded_static_root_handler};
 use kellnr_http::error::ApiError;
 use kellnr_http::identity::Accepts;
+use kellnr_http::metrics::{HttpMetrics, track_http_requests};
 use kellnr_http::middleware::{auth_when_required, errors_as_json};
 use kellnr_http::state::AppStateData;
 use kellnr_oauth2::OAuth2Handler;
-use kellnr_settings::{Protocol, Registry};
+use kellnr_settings::{Protocol, Registry, UrlPathPrefix};
 use tokio::sync::Semaphore;
 use tower_http::timeout::TimeoutLayer;
 use utoipa::OpenApi;
@@ -38,6 +39,16 @@ mod toolchain_api_routes;
 mod ui_routes;
 mod user_routes;
 mod webhook_routes;
+
+/// Serves `app` under `path_prefix`, which must not be the root, and
+/// redirects the bare prefix to the prefix with a trailing slash.
+pub(crate) fn nest_under_path_prefix(app: Router, path_prefix: &UrlPathPrefix) -> Router {
+    let path_prefix_with_trailing = format!("{path_prefix}/");
+    Router::new().nest(&path_prefix_with_trailing, app).route(
+        path_prefix.as_str(),
+        get(move || async move { Redirect::permanent(path_prefix_with_trailing.as_str()) }),
+    )
+}
 
 pub(crate) fn create_router(
     state: AppStateData,
@@ -131,6 +142,7 @@ pub(crate) fn create_router(
         .merge(SwaggerUi::new("/api/docs").url("/api/openapi.json", api));
 
     let use_hsts = state.settings.origin.protocol == Protocol::Https;
+    let http_metrics = HttpMetrics::new(state.metrics.clone(), state.settings.origin.path_prefix());
     router
         // Always serve the UI from the embedded directory (single-binary deploy).
         .fallback(get(embedded_static_handler))
@@ -141,6 +153,10 @@ pub(crate) fn create_router(
         .layer(middleware::map_response_with_state(
             use_hsts,
             add_security_headers,
+        ))
+        .layer(middleware::from_fn_with_state(
+            http_metrics,
+            track_http_requests,
         ))
         .layer(tower_http::trace::TraceLayer::new_for_http())
 }
