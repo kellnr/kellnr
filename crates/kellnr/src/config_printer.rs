@@ -200,7 +200,8 @@ mod tests {
         writeln!(
             tomlfile,
             "[local]\nport = 7777\n\n\
-             [postgresql]\npwd = \"secret\"\n"
+             [postgresql]\npwd = \"secret\"\n\n\
+             [metrics]\nenabled = true\ntoken = \"metrics-secret\"\n"
         )
         .unwrap();
 
@@ -227,6 +228,10 @@ mod tests {
         assert!(
             !output.contains("pwd ="),
             "postgresql.pwd must never appear in render output, got:\n{output}"
+        );
+        assert!(
+            output.contains("[metrics]") && !output.contains("token ="),
+            "metrics.token must never appear in render output, got:\n{output}"
         );
         // no_defaults=true: sections that only carry default values are hidden.
         assert!(

@@ -19,6 +19,7 @@ use crate::filter::{
 use crate::gcs::{Gcs, GcsArgs, GcsPartial, GcsProv};
 use crate::local::{Local, LocalArgs, LocalPartial, LocalProv};
 use crate::log::{Log, LogArgs, LogPartial, LogProv};
+use crate::metrics::{Metrics, MetricsArgs, MetricsPartial, MetricsProv};
 use crate::oauth2::{OAuth2, OAuth2Args, OAuth2Partial, OAuth2Prov};
 use crate::origin::{Origin, OriginArgs, OriginPartial, OriginProv};
 use crate::postgresql::{Postgresql, PostgresqlArgs, PostgresqlPartial, PostgresqlProv};
@@ -66,6 +67,8 @@ pub struct Settings {
     pub toolchain: Toolchain,
     #[configurable(nested)]
     pub webhooks: Webhooks,
+    #[configurable(nested)]
+    pub metrics: Metrics,
     #[configurable(nested)]
     pub cratesio_filter: CratesioFilter,
     #[configurable(nested)]

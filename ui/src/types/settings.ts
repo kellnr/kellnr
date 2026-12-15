@@ -46,6 +46,7 @@ export type SettingsDefaults = {
   s3: S3
   toolchain: Toolchain
   webhooks: Webhooks
+  metrics: Metrics
   cratesio_filter: CratesioFilter
   registry_filter: CrateFilter
 }
@@ -78,6 +79,7 @@ export type Settings = {
   s3: S3
   toolchain: Toolchain
   webhooks: Webhooks
+  metrics: Metrics
   cratesio_filter: CratesioFilter
   registry_filter: CrateFilter
   sources: SourceMap
@@ -88,6 +90,10 @@ export type Settings = {
 export type Toolchain = {
   enabled: boolean
   max_size: number
+}
+
+export type Metrics = {
+  enabled: boolean
 }
 
 export type Webhooks = {
@@ -307,6 +313,9 @@ export const emptySettings: Settings = {
   webhooks: {
     block_private_targets: false,
     ignore_env_proxy: false
+  },
+  metrics: {
+    enabled: false
   },
   cratesio_filter: {
     license_enabled: false,
