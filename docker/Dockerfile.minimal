@@ -32,8 +32,10 @@ FROM alpine:3.23
 ENV KELLNR_CONFIG_FILE=/etc/kellnr/kellnr.toml
 ENV KELLNR_SETUP__ADMIN_PWD=admin
 
-# Install only runtime dependencies
-RUN apk add --no-cache ca-certificates curl su-exec
+# Install only runtime dependencies. The upgrade pulls in the security fixes
+# the base image does not have yet.
+RUN apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates curl su-exec
 
 # Kellnr runs as an unprivileged user. The entrypoint starts as root to
 # update the CA certificates and to take over root-owned data volumes of

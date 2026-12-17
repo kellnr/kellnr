@@ -30,23 +30,29 @@ RUN mkdir -p /out/sbom && unzip -q /tmp/kellnr.zip -d /out && chmod 0755 /out/ke
 
 FROM rust:slim-trixie
 
-RUN apt update
-RUN apt install -y \
-    curl \
-    git \
-    build-essential \
-    llvm-dev \
-    libclang-dev \
-    clang \
-    cmake \
-    pkg-config \
-    libssl-dev
+# Docs builds run the build scripts of the documented crates, which need a C
+# toolchain, bindgen (clang) and cmake. Without recommended packages, git
+# leaves out openssh-client. The upgrade pulls in the security fixes the base
+# image does not have yet.
+RUN apt-get update && \
+    apt-get upgrade -y && \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        build-essential \
+        llvm-dev \
+        libclang-dev \
+        clang \
+        cmake \
+        pkg-config \
+        libssl-dev && \
+    rm -rf /var/lib/apt/lists/*
 
 COPY --from=kellnr-bin /out/kellnr /usr/local/bin/kellnr
 # SBOM of the npm packages of the embedded UI, read by Trivy and BuildKit's SBOM scan.
 COPY --from=kellnr-bin /out/sbom/ /usr/share/kellnr/sbom/
 COPY docker/kellnr.toml /etc/kellnr/kellnr.toml
-RUN rustup component add rust-src
 
 # Capture the toolchain installed by the base image so the entrypoint can
 # pin RUSTUP_TOOLCHAIN to it. Prevents a rust-toolchain.toml shipped inside
