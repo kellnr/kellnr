@@ -1,0 +1,37 @@
+name: Rebuild Docker Images
+
+# Debian publishes security fixes between kellnr releases. Rebuilds the images
+# of the latest release every week with current base images and OS packages.
+# The release workflow runs at the release tag, so it verifies the release
+# zips and attests the images the same way as at the release.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch:
+    name: Start image rebuild
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Run the release workflow at the latest release tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          # Releases before the rebuild support have no workflow_dispatch trigger.
+          workflow=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/release.yaml?ref=$tag" \
+            -H "Accept: application/vnd.github.raw")
+          if ! grep -q '^  workflow_dispatch:' <<< "$workflow"; then
+            echo "::notice::The release workflow of $tag cannot rebuild images, skipping"
+            exit 0
+          fi
+          echo "Rebuilding the images of $tag"
+          gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref "$tag"

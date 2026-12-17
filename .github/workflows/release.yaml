@@ -4,6 +4,10 @@ on:
   release:
     types:
       - published
+  # Started by rebuild-images.yaml at the tag of the latest release: rebuilds
+  # and attests only the Docker images, with current base images and OS
+  # packages. Running at the tag keeps the provenance on the tagged commit.
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -14,8 +18,11 @@ permissions:
 jobs:
   # The release commit was already tested on main. Wait for that run
   # instead of running all tests again.
+  # Every other job depends on this one; a rebuild skips them all except
+  # build-and-push-image (see its if).
   test:
     name: Check Tests
+    if: github.event_name == 'release'
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
@@ -271,6 +278,11 @@ jobs:
     name: Build and Push Docker Image (${{ matrix.variant }})
     runs-on: ubuntu-26.04
     needs: [publish-linux]
+    # A rebuild skips publish-linux and uses the zips attested at the release.
+    if: >-
+      !cancelled() &&
+      (needs.publish-linux.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')))
     permissions:
       contents: read
       packages: write
@@ -316,21 +328,21 @@ jobs:
           for zip in "$amd64" "$arm64"; do
             gh attestation verify "$zip" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yaml" \
-              --source-ref "$GITHUB_REF"
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
           done
+          # The SBOM comes from its signed attestation, not the release asset,
+          # so nobody can swap it. A rebuild has no build artifacts.
+          sbom="${amd64%.zip}.cdx.json"
+          gh attestation verify "$amd64" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yaml" \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" \
+            --predicate-type https://cyclonedx.org/bom \
+            --format json --jq '.[0].verificationResult.statement.predicate' > "$sbom"
           {
             echo "sha256-amd64=$(sha256sum "$amd64" | cut -d ' ' -f 1)"
             echo "sha256-arm64=$(sha256sum "$arm64" | cut -d ' ' -f 1)"
-            echo "sbom=sboms/${amd64%.zip}.cdx.json"
+            echo "sbom=release-assets/$sbom"
           } >> "$GITHUB_OUTPUT"
-
-      # The SBOM of the same run, not the release asset, so nobody can swap it
-      # between publish-linux and this job.
-      - name: Download SBOMs
-        uses: actions/download-artifact@v8
-        with:
-          name: sboms
-          path: sboms
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -366,6 +378,20 @@ jobs:
             org.opencontainers.image.url=https://kellnr.io
             org.opencontainers.image.documentation=https://kellnr.io/documentation
           annotations: *oci-overrides
+
+      # A rebuild moves the X.Y and X tags, so it must not run for an older release.
+      # Checked right before the push, so a release published meanwhile wins.
+      - name: Check that the tag is the latest release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          if [ "$latest" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::$GITHUB_REF_NAME is not the latest release ($latest)"
+            exit 1
+          fi
 
       - name: Build and push
         id: build
@@ -404,6 +430,7 @@ jobs:
 
   dispatch-helm:
     name: Update Helm Chart
+    if: github.event_name == 'release'
     runs-on: ubuntu-26.04
     needs: [build-and-push-image]
     steps:
@@ -438,6 +465,7 @@ jobs:
 
   dispatch-website:
     name: Update Website Release Notes
+    if: github.event_name == 'release'
     runs-on: ubuntu-26.04
     needs: [build-and-push-image]
     steps:
