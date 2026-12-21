@@ -160,7 +160,7 @@ sea-orm-cli generate entity -u postgresql://admin:admin@127.0.0.1/postgres
 
 The following environment variables can be set at compile time:
 
-- `KELLNR_COMPTIME__VERSION`: The version of kellnr currently being compiled (default: `0.0.0-unknown`).
+- `KELLNR_COMPTIME__VERSION`: The version of kellnr currently being compiled (default: the version of the crate in `Cargo.toml`).
 - `KELLNR_COMPTIME__CONFIG_FILE`: Path to the configuration file (default: `None`).
 - `KELLNR_COMPTIME__DATA_DIR`: The directory where kellnr stores its data (default: `None`).
 

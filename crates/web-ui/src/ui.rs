@@ -22,8 +22,10 @@ use kellnr_http::authz::{self, can_read_crate, crate_visibility};
 use kellnr_http::error::ApiError;
 use kellnr_http::identity::{AdminUser, AnyUser, Identity, SessionUser};
 use kellnr_http::state::{
-    AppState, DbState, IndexFiltersState, ProxyClientState, SettingsProvState, SettingsState,
+    AppState, DbState, IndexFiltersState, LatestReleaseState, ProxyClientState, SettingsProvState,
+    SettingsState,
 };
+use kellnr_http::update_check::AvailableUpdate;
 use kellnr_settings::{
     BannerSeverity, ConfigSource, Provenance, Settings, SettingsProv, SourceMap, cli_flag_map,
     compile_time_config, erased_serde, leaf_label, sources_from_prov,
@@ -340,9 +342,12 @@ pub async fn banner(State(settings): SettingsState) -> Json<Option<BannerRespons
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, ToSchema)]
 pub struct KellnrVersion {
     pub version: String,
+    /// A newer release, if the last update check found one
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<AvailableUpdate>,
 }
 
-/// Get Kellnr version
+/// Get Kellnr version and a newer release, if one is known
 #[utoipa::path(
     get,
     path = "/version",
@@ -352,9 +357,11 @@ pub struct KellnrVersion {
     )
 )]
 #[allow(clippy::unused_async)] // part of the router
-pub async fn kellnr_version() -> Json<KellnrVersion> {
+pub async fn kellnr_version(State(latest_release): LatestReleaseState) -> Json<KellnrVersion> {
+    let version = compile_time_config::KELLNR_COMPTIME__VERSION;
     Json(KellnrVersion {
-        version: compile_time_config::KELLNR_COMPTIME__VERSION.to_string(),
+        version: version.to_string(),
+        update: latest_release.update_for(version),
     })
 }
 
@@ -2203,11 +2210,32 @@ mod tests {
         assert_eq!(None, result.last_updated_crate);
     }
 
+    /// Builds without `KELLNR_COMPTIME__VERSION`, like `cargo install`,
+    /// report the version of the crate.
     #[tokio::test]
     async fn kellnr_version_returns_version() {
         let result: KellnrVersion = json(get_with(test_state(), "/version", "").await).await;
 
-        assert_eq!("0.0.0-unknown", result.version);
+        assert_eq!(env!("CARGO_PKG_VERSION"), result.version);
+        assert_eq!(None, result.update);
+    }
+
+    #[tokio::test]
+    async fn kellnr_version_offers_a_newer_release() {
+        let github = TestServer::start(Router::new().route(
+            "/releases/latest",
+            get(|| async { r#"{"tag_name":"v999.0.0"}"# }),
+        ))
+        .await;
+        let state = test_state();
+        state
+            .latest_release
+            .refresh(&reqwest::Client::new(), &github.url("/releases/latest"))
+            .await;
+
+        let result: KellnrVersion = json(get_with(state, "/version", "").await).await;
+
+        assert_eq!("999.0.0", result.update.unwrap().version.to_string());
     }
 
     #[tokio::test]

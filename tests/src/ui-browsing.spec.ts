@@ -11,6 +11,7 @@
  * - The startup config can be searched
  * - Header shows only the links that apply, with accessible names
  * - The footer ends the page and the layout does not shift for a scrollbar
+ * - The footer links to the changelog of a newer release only if one is known
  *
  * The sort order itself is covered by the database tests, which run against
  * SQLite and PostgreSQL.
@@ -238,5 +239,27 @@ test.describe("Browsing", () => {
     expect(layout.footerPosition).not.toBe("fixed");
     expect(layout.footerTop).toBeGreaterThanOrEqual(layout.mainBottom - 1);
     expect(layout.gutter).toBe("stable");
+  });
+
+  test("footer links to the changelog of a newer release only if one is known", async ({ page }) => {
+    // The test instance does not check for updates, so it knows no newer release
+    await page.goto(`${baseUrl}/`);
+    await expect(page.locator(".version-text")).toBeVisible();
+    await expect(page.getByTestId("footer-update-link")).toHaveCount(0);
+
+    await page.route("**/api/v1/ui/version", (route) =>
+      route.fulfill({
+        json: {
+          version: "7.6.1",
+          update: { version: "7.7.0", changelog_url: "https://kellnr.io/changelog#v7-7-0" },
+        },
+      }),
+    );
+    await page.goto(`${baseUrl}/`);
+
+    const link = page.getByTestId("footer-update-link");
+    await expect(link).toHaveText("v7.7.0 available");
+    await expect(link).toHaveAttribute("href", "https://kellnr.io/changelog#v7-7-0");
+    await expect(link).toHaveAttribute("target", "_blank");
   });
 });

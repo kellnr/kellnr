@@ -101,6 +101,10 @@ pub struct Registry {
 
     /// Show links to sponsor Kellnr in the web UI and the startup log
     pub sponsor_links_enabled: bool,
+
+    /// Check once a day on GitHub for a new Kellnr release and show it in
+    /// the web UI
+    pub update_check_enabled: bool,
 }
 
 impl Registry {
@@ -193,6 +197,7 @@ impl Default for Registry {
             auth_max_failed_attempts: 10,
             auth_failed_attempts_window_seconds: 300,
             sponsor_links_enabled: true,
+            update_check_enabled: true,
         }
     }
 }

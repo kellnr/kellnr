@@ -1,5 +1,13 @@
+/** A Kellnr release newer than the running one */
+export type AvailableUpdate = {
+  version: string
+  changelog_url: string
+}
+
 export type Version = {
   version: string
+  /** Only present if the last update check found a newer release */
+  update?: AvailableUpdate
 }
 
 export type BannerSeverity = 'info' | 'warning' | 'error' | 'success';
@@ -180,6 +188,7 @@ export type Registry = {
   auth_max_failed_attempts: number
   auth_failed_attempts_window_seconds: number
   sponsor_links_enabled: boolean
+  update_check_enabled: boolean
 }
 
 export type S3 = {
@@ -290,7 +299,8 @@ export const emptySettings: Settings = {
     download_counter_flush_seconds: 30,
     auth_max_failed_attempts: 10,
     auth_failed_attempts_window_seconds: 300,
-    sponsor_links_enabled: true
+    sponsor_links_enabled: true,
+    update_check_enabled: true
   },
   s3: {
     enabled: false,

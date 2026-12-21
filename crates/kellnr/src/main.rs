@@ -16,6 +16,7 @@ use kellnr_http::login_throttle::LoginThrottle;
 use kellnr_http::metrics::Metrics;
 use kellnr_http::state::AppStateData;
 use kellnr_http::token_cache::TokenCacheManager;
+use kellnr_http::update_check::{CHECK_INTERVAL, LATEST_RELEASE_URL, LatestRelease};
 use kellnr_index::cratesio_prefetch_api::{
     CratesIoPrefetchArgs, UPDATE_CACHE_TIMEOUT_SECS, init_cratesio_prefetch_thread,
 };
@@ -369,6 +370,22 @@ async fn run_server(resolved: ResolvedSettings) {
         },
     );
 
+    let latest_release = LatestRelease::default();
+    if settings.registry.update_check_enabled {
+        let latest_release = latest_release.clone();
+        let client = proxy_client.clone();
+        tasks.spawn_periodic(
+            "update check",
+            CHECK_INTERVAL,
+            FirstRound::Immediately,
+            move || {
+                let latest_release = latest_release.clone();
+                let client = client.clone();
+                async move { latest_release.refresh(&client, LATEST_RELEASE_URL).await }
+            },
+        );
+    }
+
     let download_counter_for_shutdown = download_counter.clone();
     let sponsor_links_enabled = settings.registry.sponsor_links_enabled;
 
@@ -393,6 +410,7 @@ async fn run_server(resolved: ResolvedSettings) {
         download_filters,
         index_filters,
         background_tasks: tasks.clone(),
+        latest_release,
     };
 
     // Create router using the route module

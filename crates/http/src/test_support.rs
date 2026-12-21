@@ -26,6 +26,7 @@ use crate::metrics::Metrics;
 use crate::state::{AppStateData, default_settings_prov};
 use crate::token::generate_token;
 use crate::token_cache::TokenCacheManager;
+use crate::update_check::LatestRelease;
 
 /// App state with a `MockDb`, [`kellnr_settings::test_settings`], in-memory
 /// storage and [`TEST_KEY`] as cookie signing key.
@@ -106,6 +107,7 @@ fn state_with_db(db: Arc<dyn DbProvider>) -> AppStateData {
         download_filters: Arc::default(),
         index_filters: Arc::default(),
         background_tasks: BackgroundTasks::new(),
+        latest_release: LatestRelease::default(),
     }
 }
 

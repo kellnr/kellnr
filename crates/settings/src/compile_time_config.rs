@@ -10,5 +10,5 @@ pub const KELLNR_COMPTIME__CONFIG_FILE: Option<&str> = option_env!("KELLNR_COMPT
 
 pub const KELLNR_COMPTIME__VERSION: &str = match option_env!("KELLNR_COMPTIME__VERSION") {
     Some(v) => v,
-    None => "0.0.0-unknown",
+    None => env!("CARGO_PKG_VERSION"),
 };

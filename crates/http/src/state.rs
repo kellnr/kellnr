@@ -19,6 +19,7 @@ use reqwest::Client;
 use crate::login_throttle::LoginThrottle;
 use crate::metrics::Metrics;
 use crate::token_cache::TokenCacheManager;
+use crate::update_check::LatestRelease;
 
 pub type AppState = axum::extract::State<AppStateData>;
 
@@ -34,6 +35,7 @@ pub type ToolchainStorageState = axum::extract::State<Option<Arc<ToolchainStorag
 pub type ProxyClientState = axum::extract::State<Client>;
 pub type BackgroundTasksState = axum::extract::State<BackgroundTasks>;
 pub type IndexFiltersState = axum::extract::State<Arc<IndexFilters>>;
+pub type LatestReleaseState = axum::extract::State<LatestRelease>;
 
 #[derive(Clone, FromRef)]
 pub struct AppStateData {
@@ -64,6 +66,8 @@ pub struct AppStateData {
     /// Work that outlives a request, e.g. processing an upload, runs here so
     /// shutdown waits for it.
     pub background_tasks: BackgroundTasks,
+    /// Latest Kellnr release, empty until a check succeeded.
+    pub latest_release: LatestRelease,
 }
 
 /// Build a defaults-only `SettingsProv`, every leaf reports
