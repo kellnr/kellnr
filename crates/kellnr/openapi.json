@@ -6680,7 +6680,7 @@
                 }
               }
             },
-            "description": "The JSON answer of the crates.io API for the crate (`GET https://crates.io/api/v1/crates/{name}`), passed through unchanged"
+            "description": "The JSON answer of the crates.io API for the crate without versions, keywords and categories (`GET https://crates.io/api/v1/crates/{name}?include=`), passed through unchanged"
           },
           "404": {
             "content": {
