@@ -9,6 +9,19 @@
           <span class="brand-bracket">&lt;</span><span class="brand-lifetime">'</span><span class="brand-kellnr">k</span><span class="brand-bracket">&gt;</span>
         </span>
         <span class="version-text">v{{ version }}</span>
+        <a
+          v-if="update"
+          :href="update.changelog_url"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="update-link"
+          data-testid="footer-update-link"
+          :title="updateLabel"
+          :aria-label="updateLabel"
+        >
+          <v-icon icon="mdi-arrow-up-circle" size="small" />
+          <span>v{{ update.version }}<span class="update-text"> available</span></span>
+        </a>
       </div>
 
       <!-- Links -->
@@ -41,12 +54,19 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { computed, ref, onMounted } from "vue";
 import { settingsService } from "../services";
 import { isSuccess } from "../services/api";
+import type { AvailableUpdate } from "../types/settings";
 
 // Version state
 const version = ref("");
+
+// A newer release, only set if the server knows one
+const update = ref<AvailableUpdate | null>(null);
+const updateLabel = computed(() =>
+  update.value ? `Kellnr ${update.value.version} is available. Open the changelog.` : ""
+);
 
 // Hidden until the server confirms, so a failed request never shows the link
 const sponsorLinksEnabled = ref(false);
@@ -77,6 +97,7 @@ onMounted(async () => {
   ]);
   if (isSuccess(versionResult)) {
     version.value = versionResult.data.version;
+    update.value = versionResult.data.update ?? null;
   }
   if (isSuccess(sponsorResult)) {
     sponsorLinksEnabled.value = sponsorResult.data.enabled;
@@ -149,6 +170,25 @@ onMounted(async () => {
   border-radius: var(--kellnr-radius);
 }
 
+.update-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: rgb(var(--v-theme-primary));
+  text-decoration: none;
+  padding: 2px 8px;
+  background: rgba(var(--v-theme-primary), 0.12);
+  border-radius: var(--kellnr-radius);
+  white-space: nowrap;
+  transition: background 0.2s ease;
+}
+
+.update-link:hover {
+  background: rgba(var(--v-theme-primary), 0.2);
+}
+
 .links-section {
   display: flex;
   align-items: center;
@@ -199,6 +239,13 @@ onMounted(async () => {
 @media (min-width: 600px) {
   .link-text {
     display: inline;
+  }
+}
+
+/* Only the version on small screens, the full text is in the tooltip */
+@media (max-width: 599px) {
+  .update-text {
+    display: none;
   }
 }
 

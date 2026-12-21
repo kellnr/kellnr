@@ -39,6 +39,11 @@ pub enum VersionError {
 }
 
 impl Version {
+    /// Whether the version has a pre-release part, like `1.0.0-rc.1`.
+    pub fn is_prerelease(&self) -> bool {
+        !self.0.pre.is_empty()
+    }
+
     /// Whether both versions are equal when build metadata is ignored. Cargo
     /// does not distinguish `1.0.0+a` from `1.0.0+b`, so a registry must not
     /// host both.

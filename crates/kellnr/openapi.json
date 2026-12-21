@@ -57,6 +57,23 @@
         "format": "int64",
         "type": "integer"
       },
+      "AvailableUpdate": {
+        "description": "A release that is newer than the running Kellnr.",
+        "properties": {
+          "changelog_url": {
+            "description": "The release on the Kellnr changelog",
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          }
+        },
+        "required": [
+          "version",
+          "changelog_url"
+        ],
+        "type": "object"
+      },
       "Banner": {
         "description": "Optional notice shown to every web UI user under the header.",
         "properties": {
@@ -1205,6 +1222,17 @@
       },
       "KellnrVersion": {
         "properties": {
+          "update": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AvailableUpdate",
+                "description": "A newer release, if the last update check found one"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "version": {
             "type": "string"
           }
@@ -2078,6 +2106,11 @@
             "format": "int64",
             "minimum": 0,
             "type": "integer"
+          },
+          "update_check_enabled": {
+            "default": true,
+            "description": "Check once a day on GitHub for a new Kellnr release and show it in\nthe web UI",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2102,7 +2135,8 @@
           "token_cache_max_capacity",
           "token_cache_ttl_seconds",
           "token_db_retry_count",
-          "token_db_retry_delay_ms"
+          "token_db_retry_delay_ms",
+          "update_check_enabled"
         ],
         "type": "object"
       },
@@ -2435,7 +2469,8 @@
               "token_cache_max_capacity": 10000,
               "token_cache_ttl_seconds": 1800,
               "token_db_retry_count": 3,
-              "token_db_retry_delay_ms": 100
+              "token_db_retry_delay_ms": 100,
+              "update_check_enabled": true
             }
           },
           "registry_filter": {
@@ -6918,7 +6953,7 @@
             "description": "Kellnr version"
           }
         },
-        "summary": "Get Kellnr version",
+        "summary": "Get Kellnr version and a newer release, if one is known",
         "tags": [
           "ui"
         ]

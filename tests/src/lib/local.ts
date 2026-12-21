@@ -262,6 +262,8 @@ export async function startLocalKellnr(
         // Tests that need OAuth2 should explicitly set KELLNR_OAUTH2__ENABLED=true
         // along with required config (issuer_url, client_id, client_secret).
         KELLNR_OAUTH2__ENABLED: "false",
+        // Tests never ask GitHub for the latest release
+        KELLNR_REGISTRY__UPDATE_CHECK_ENABLED: "false",
         // Merge user-provided environment (can override the defaults above)
         ...(options.env ?? {}),
     };

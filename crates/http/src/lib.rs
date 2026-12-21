@@ -10,3 +10,4 @@ pub mod state;
 pub mod test_support;
 pub mod token;
 pub mod token_cache;
+pub mod update_check;
