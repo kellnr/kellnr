@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use testcontainers::Image;
-use testcontainers::core::WaitFor;
+use testcontainers::core::{ImageSelection, WaitFor};
 
 const NAME: &str = "postgres";
 const TAG: &str = "17-alpine";
@@ -34,8 +34,8 @@ impl Image for Postgres {
         NAME
     }
 
-    fn tag(&self) -> &str {
-        TAG
+    fn image_selection(&self) -> ImageSelection {
+        ImageSelection::from_tag(TAG)
     }
 
     fn ready_conditions(&self) -> Vec<WaitFor> {

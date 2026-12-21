@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use testcontainers::Image;
 use testcontainers::core::wait::HttpWaitStrategy;
-use testcontainers::core::{ContainerPort, WaitFor};
+use testcontainers::core::{ContainerPort, ImageSelection, WaitFor};
 
 const NAME: &str = "rustfs/rustfs";
 const TAG: &str = "1.0.0-alpha.85-glibc";
@@ -35,8 +35,8 @@ impl Image for RustFs {
         NAME
     }
 
-    fn tag(&self) -> &str {
-        TAG
+    fn image_selection(&self) -> ImageSelection {
+        ImageSelection::from_tag(TAG)
     }
 
     fn ready_conditions(&self) -> Vec<WaitFor> {
