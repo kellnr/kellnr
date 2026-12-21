@@ -718,7 +718,8 @@ pub struct CratesIoDataParams {
         (
             status = 200,
             description = "The JSON answer of the crates.io API for the crate \
-                (`GET https://crates.io/api/v1/crates/{name}`), passed through unchanged",
+                without versions, keywords and categories \
+                (`GET https://crates.io/api/v1/crates/{name}?include=`), passed through unchanged",
             body = Object,
             content_type = "application/json"
         ),
@@ -731,11 +732,12 @@ pub async fn cratesio_data(
     State(client): ProxyClientState,
     Query(params): Query<CratesIoDataParams>,
 ) -> Result<([(header::HeaderName, &'static str); 1], String), ApiError> {
-    let url = settings
+    let mut url = settings
         .proxy
         .api
         .join(&params.name)
         .map_err(internal_error)?;
+    url.set_query(Some("include="));
 
     let resp = client
         .get(url)
@@ -1201,7 +1203,9 @@ mod tests {
 
     use axum::Router;
     use axum::body::Body;
+    use axum::extract::RawQuery;
     use axum::http::Response;
+    use axum::response::IntoResponse;
     use axum::routing::{get, post};
     use bytes::Bytes;
     use http_body_util::BodyExt;
@@ -2771,12 +2775,20 @@ mod tests {
         assert_eq!(StatusCode::BAD_REQUEST, r.status());
     }
 
+    /// The UI reads only the description, so the crate is requested without
+    /// its versions, which can be several MB.
     #[tokio::test]
     async fn cratesio_data_passes_json_of_crates_io_through() {
         const DATA: &str = r#"{"crate":{"description":"Quasi-quoting"}}"#;
         let upstream = TestServer::start(Router::new().route(
             "/api/v1/crates/quote",
-            get(|| async { ([(header::CONTENT_TYPE, "application/json")], DATA) }),
+            get(|RawQuery(query): RawQuery| async move {
+                if query.as_deref() == Some("include=") {
+                    ([(header::CONTENT_TYPE, "application/json")], DATA).into_response()
+                } else {
+                    StatusCode::BAD_REQUEST.into_response()
+                }
+            }),
         ))
         .await;
         let mut settings = kellnr_settings::test_settings();
