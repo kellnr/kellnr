@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use testcontainers::core::wait::HttpWaitStrategy;
 use testcontainers::core::{
-    BuildContextBuilder, ContainerPort, CopyToContainerCollection, WaitFor,
+    BuildContextBuilder, ContainerPort, CopyToContainerCollection, ImageSelection, WaitFor,
 };
 use testcontainers::{BuildableImage, Image};
 
@@ -64,8 +64,8 @@ impl Image for FakeGcsServer {
         IMAGE_NAME
     }
 
-    fn tag(&self) -> &str {
-        IMAGE_TAG
+    fn image_selection(&self) -> ImageSelection {
+        ImageSelection::from_tag(IMAGE_TAG)
     }
 
     fn ready_conditions(&self) -> Vec<WaitFor> {
