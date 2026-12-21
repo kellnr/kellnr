@@ -26,6 +26,16 @@ jobs:
         run: |
           set -euo pipefail
           tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          # A scheduled run can start hours late, while the release run of a new
+          # release is still building. That run builds the images itself, and the
+          # rebuild needs the Linux zips it has not uploaded yet.
+          assets=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for target in {x86_64,aarch64}-unknown-linux-{gnu,musl}; do
+            if ! grep -qx "kellnr-$target.zip" <<< "$assets"; then
+              echo "::notice::$tag has no kellnr-$target.zip yet, its release run builds the images, skipping"
+              exit 0
+            fi
+          done
           # Releases before the rebuild support have no workflow_dispatch trigger.
           workflow=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/release.yaml?ref=$tag" \
             -H "Accept: application/vnd.github.raw")
