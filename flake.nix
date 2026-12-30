@@ -52,7 +52,7 @@
           version = "0.1.0";
           src = ./ui;
 
-          npmDepsHash = "sha256-iPiTKO+0+RI2K96SOF4MNa3MUTHZ0HaaTXX4FkBmQ1w=";
+          npmDepsHash = "sha256-0VAJfqbGWdp6JhJPhcOrHaZ5JF9JJtO9T9SeHhd4FWE=";
 
           buildPhase = ''
             npm run build
