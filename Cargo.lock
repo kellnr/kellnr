@@ -6245,14 +6245,15 @@ dependencies = [
 
 [[package]]
 name = "provcfg"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8de9eee71ba038deb71c1c1ef224e758a5235131d7e54d8c7cec9b18c4ec74f5"
+checksum = "8dc9d9de8634fa313509dfcaf262842109f95ec527332810adec0a2ccb5f95af"
 dependencies = [
  "erased-serde",
  "provcfg-clap",
  "provcfg-macros",
  "serde",
+ "serde_ignored",
  "serde_json",
  "thiserror 2.0.32",
  "toml",
@@ -6260,9 +6261,9 @@ dependencies = [
 
 [[package]]
 name = "provcfg-clap"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f8daa9bf8a2406c2b3cfd33ca0ab68ca0f11a0f6dc065208332d3315df68a94"
+checksum = "4615384b09cc3b6487d804fd883abdbcf85de766a63dd48f37fdeb47f5660c41"
 dependencies = [
  "clap",
  "provcfg-clap-macros",
@@ -6270,9 +6271,9 @@ dependencies = [
 
 [[package]]
 name = "provcfg-clap-macros"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce351eb89ca7965cc64c890153acba889367bbb795b296db277d74aaf679782e"
+checksum = "da15941aebe7819246ee3ed5c205c5b7eb475df0f2d53b042f04bbd5b86c03ee"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6281,9 +6282,9 @@ dependencies = [
 
 [[package]]
 name = "provcfg-macros"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15a512e7847ee9042da5d83c32e71e1985a7934fb096efc5a95744a86d38f2c5"
+checksum = "b58397bd5f0a719adaf7f083e11c0e56b470d05d8ef4161b4382e6b5c51f7a38"
 dependencies = [
  "proc-macro2",
  "quote",
